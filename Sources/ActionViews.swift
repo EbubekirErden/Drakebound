@@ -302,7 +302,16 @@ struct SlotManager: View {
     @Binding var hero: Hero
     @Environment(\.dismiss) var dismiss
     var body: some View {
-        VStack(alignment:.leading,spacing:18) { HStack { Text("Spell slots").font(.headline); Spacer(); Button("Done") { dismiss() } }; Text("Set totals and expended slots explicitly. This does not take a long rest.").font(.caption).foregroundStyle(.secondary); Form { ForEach(0..<9,id:\.self) { i in VStack(alignment:.leading,spacing:5) { Stepper("Level \(i+1) total: \(hero.slots[i])",value:$hero.slots[i],in:0...20); Stepper("Used: \(hero.usedSlots[i]) · remaining: \(max(0,hero.slots[i]-hero.usedSlots[i]))",value:$hero.usedSlots[i],in:0...20) } } }.formStyle(.grouped).editorBorder() }.padding(22).frame(width:470,height:650).tint(sky)
+        VStack(alignment:.leading,spacing:18) { HStack { Text("Spell slots").font(.headline); Spacer(); Button("Done") { dismiss() } }; Text("Set totals and expended slots explicitly. This does not take a long rest.").font(.caption).foregroundStyle(.secondary); Form {
+            Section("Pact Magic (Warlock · Short Rest)") {
+                Stepper("Pact slots total: \(hero.pactSlots ?? 0)",value:Binding(get:{ hero.pactSlots ?? 0 },set:{ hero.pactSlots = $0 == 0 ? nil : $0; if $0 == 0 { hero.pactSlotsUsed = nil } else if (hero.pactSlotsUsed ?? 0) > $0 { hero.pactSlotsUsed = $0 } }),in:0...6)
+                if hero.hasPactMagic {
+                    Stepper("Pact slot level: \(hero.effectivePactSlotLevel)",value:Binding(get:{ hero.effectivePactSlotLevel },set:{ hero.pactSlotLevel = $0 }),in:1...5)
+                    Stepper("Used: \(hero.pactSlotsUsed ?? 0) · remaining: \(hero.pactSlotsRemaining)",value:Binding(get:{ hero.pactSlotsUsed ?? 0 },set:{ hero.pactSlotsUsed = min(hero.pactSlots ?? 0,$0) }),in:0...max(0,hero.pactSlots ?? 0))
+                }
+            }
+            ForEach(0..<9,id:\.self) { i in VStack(alignment:.leading,spacing:5) { Stepper("Level \(i+1) total: \(hero.slots[i])",value:$hero.slots[i],in:0...20); Stepper("Used: \(hero.usedSlots[i]) · remaining: \(max(0,hero.slots[i]-hero.usedSlots[i]))",value:$hero.usedSlots[i],in:0...20) } }
+        }.formStyle(.grouped).editorBorder() }.padding(22).frame(width:470,height:650).tint(sky)
     }
 }
 struct SpellDetails: View {
@@ -346,7 +355,19 @@ struct SpellDetails: View {
                 if spell.level > 0 {
                     HStack { Picker("Slot level",selection:$castLevel) { ForEach(spell.level...9,id:\.self) { level in Text("\(level) · \(max(0,hero.slots[level-1]-hero.usedSlots[level-1])) left").tag(level) } }; Button("Manage slots") { slots = true } }
                     if hero.availableSlot(for:spell) == nil { Text("No spell slots remain for this spell. Take a long rest or use Manage slots to restore a slot. Configured rituals and free uses still work.").font(.caption).foregroundStyle(gold) }
-                    HStack { Button("Cast at level \(castLevel)") { cast(.slot) }.buttonStyle(.borderedProminent); if spell.ritual == true { Button("Ritual") { cast(.ritual) } }; if spell.usesSlot == false || (spell.freeUses ?? 0) > 0 { Button("Free use") { cast(.free) } } }.modifier(PreparedCasting(prepared:spell.prepared))
+                    HStack {
+                        if hero.slots.contains(where:{ $0 > 0 }) {
+                            Button("Cast at level \(castLevel)") { cast(.slot) }.buttonStyle(.borderedProminent)
+                        }
+                        if hero.hasPactMagic && hero.effectivePactSlotLevel >= spell.level {
+                            Button("Cast Pact Lv \(hero.effectivePactSlotLevel) (\(hero.pactSlotsRemaining)/\(hero.pactSlots ?? 0))") { cast(.pactSlot) }
+                                .buttonStyle(.borderedProminent)
+                                .tint(gold)
+                                .disabled(hero.pactSlotsRemaining == 0)
+                        }
+                        if spell.ritual == true { Button("Ritual") { cast(.ritual) } }
+                        if spell.usesSlot == false || (spell.freeUses ?? 0) > 0 { Button("Free use") { cast(.free) } }
+                    }.modifier(PreparedCasting(prepared:spell.prepared))
                 } else {
                     if (spell.rolls ?? []).contains(where:{ $0.minimumCharacterLevel != nil }) {
                         Picker("Cantrip strength",selection:$cantripLevel) { ForEach((spell.rolls ?? []).filter { $0.minimumCharacterLevel != nil }) { roll in Text("Character level \(roll.minimumCharacterLevel ?? 1)+ · \(roll.expression)").tag(roll.minimumCharacterLevel ?? 1) } }
@@ -358,6 +379,7 @@ struct SpellDetails: View {
                 if !message.isEmpty { Text(message).font(.caption).foregroundStyle(gold) }
             }
         }.padding(22).frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading).modifier(ConcentrationOutline(active:!library && hero.concentrationSpellID == spell.id)).tint(sky)
+        .detailSwipeNavigation(canGoPrevious: position > 0, canGoNext: position < browseIDs.count - 1) { navigate($0) }
         .onAppear { castLevel = hero.availableSlot(for:spell) ?? max(1,spell.level); cantripLevel = hero.cantripRoll(spell,at:hero.level)?.minimumCharacterLevel ?? 1 }
         .sheet(isPresented:$editing) { SpellEditor(spell:spell,hero:hero,isCompendium:library,classOptions:store.compendium.filter { $0.category == .classEntry }.map(\.name)) { updated in if library { if let entry = store.compendium.first(where:{ $0.id == updated.id && $0.custom == true }) { var copy = TemplateFactory.spell(updated); copy.id = entry.id; store.upsertTemplate(copy) } else if let i = store.library.firstIndex(where:{ $0.id == updated.id }) { store.library[i] = updated; store.save() } } else if let i = hero.spells.firstIndex(where:{ $0.id == updated.id }) { hero.spells[i] = updated } } }
         .sheet(isPresented:$slots) { SlotManager(hero:$hero) }

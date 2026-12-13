@@ -12,13 +12,21 @@ struct EquipmentPanel:View {
     @State private var equippedOnly = false
     @State private var collapsed:Set<UUID> = []
     @State private var containerEditor:EquipmentContainer?
+    @State private var weightRules = false
     @FocusState private var searchFocused:Bool
     var types:[String] { Array(Set(hero.items.map { $0.equipmentKind.rawValue })).sorted() }
     var items:[Item] { hero.items.filter { (search.isEmpty || $0.name.localizedCaseInsensitiveContains(search)) && (kind == "All types" || $0.equipmentKind.rawValue == kind) && (!equippedOnly || $0.equipped) } }
     var filtering:Bool { !search.isEmpty || kind != "All types" || equippedOnly }
+    private var encumbranceTint:Color {
+        switch hero.encumbranceState {
+        case .normal: return leaf
+        case .encumbered: return gold
+        case .heavilyEncumbered, .overCapacity: return coral
+        }
+    }
     var body:some View {
         VStack(alignment:.leading,spacing:12) {
-            PageToolbar(title:"Equipment",subtitle:String(format:"%d items · %.1f / %d lb",hero.items.count,hero.items.reduce(0) { $0+Double($1.quantity)*$1.weight },hero.effectiveScore(0)*15),color:gold,searchTitle:"Search equipment",query:$search,focus:$searchFocused) {
+            PageToolbar(title:"Equipment",subtitle:String(format:"%d items · %.1f / %d lb",hero.items.count,hero.carriedWeight,hero.carryCapacity),color:gold,searchTitle:"Search equipment",query:$search,focus:$searchFocused) {
                 Button { adding=true } label: { Label("Add item",systemImage:"plus") }.buttonStyle(PageButtonStyle(color:gold,prominent:true)).popover(isPresented:$adding) { EquipmentQuickAdd(entries:store.compendium.filter { $0.category == .item }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending },onAdd:{ hero.items.append($0) },onCustom:{ edit(Item(name:"",kind:.gear)) }) }
             }
             ControlFlowLayout(spacing:10) {
@@ -30,6 +38,7 @@ struct EquipmentPanel:View {
                     .popover(isPresented:$trainingOpen) { EquipmentTrainingPopover(hero:$hero) { trainingOpen=false } }
                 Button("Compendium",systemImage:"books.vertical") { store.showCompendium = true }.buttonStyle(PageButtonStyle())
             }.font(.system(size:12)).controlSize(.regular)
+            encumbranceBar
             if filtering {
                 ControlFlowLayout(spacing:6) {
                     if !search.isEmpty { ActiveFilterChip(title:"Search: "+search) { search="" } }
@@ -57,8 +66,12 @@ struct EquipmentPanel:View {
             HStack {
                 if let storage { Button { if collapsed.contains(storage.id) { collapsed.remove(storage.id) } else { collapsed.insert(storage.id) } } label: { Label(storage.name,systemImage:open ? "chevron.down":"chevron.right") }.buttonStyle(.plain).accessibilityLabel("\(open ? "Collapse":"Expand") \(storage.name)") }
                 else { Label("Carried",systemImage:"backpack") }
-                Spacer(); Text(String(format:"%d items · %.1f lb",total,hero.inventoryWeight(in:storage?.id))).font(.caption2).foregroundStyle(.secondary)
-                if let storage { Menu { Button("Rename container") { containerEditor = storage }; Button("Remove container · keep items") { hero.removeContainer(storage.id) } } label: { Image(systemName:"ellipsis") }.menuStyle(.borderlessButton).frame(width:20) }
+                Spacer()
+                if storage?.ignoresContentsWeight == true {
+                    Text("Ignored in carry limit").font(.system(size:9,weight:.medium)).padding(.horizontal,6).padding(.vertical,2).background(sky.opacity(0.14),in:Capsule()).foregroundStyle(sky)
+                }
+                Text(String(format:"%d items · %.1f lb",total,hero.inventoryWeight(in:storage?.id))).font(.caption2).foregroundStyle(.secondary)
+                if let storage { Menu { Button("Edit container") { containerEditor = storage }; Button("Remove container · keep items") { hero.removeContainer(storage.id) } } label: { Image(systemName:"ellipsis") }.menuStyle(.borderlessButton).frame(width:20) }
             }.font(.system(size:10,weight:.semibold)).foregroundStyle(gold).padding(.horizontal,12).padding(.top,14).padding(.bottom,8)
             if open {
                 ForEach(group) { item in itemRow(item);Divider().opacity(0.4).padding(.horizontal,12) }
@@ -110,6 +123,45 @@ struct EquipmentPanel:View {
     func openItem(_ item:Item) { store.itemDetail=ItemPresentation(heroID:hero.id,itemID:item.id,ids:items.map(\.id)) }
     func itemName(_ item:Item)->some View { Text(item.name).font(.system(size:12,weight:.medium)).fixedSize(horizontal:false,vertical:true) }
     func itemType(_ item:Item)->some View { Text(item.equipmentKind.rawValue).font(.system(size:10)).foregroundStyle(.secondary) }
+    private var encumbranceBar: some View {
+        let ratio = min(1.0, max(0.0, hero.carriedWeight / Double(hero.carryCapacity)))
+        return VStack(alignment:.leading,spacing:6) {
+            HStack(spacing:8) {
+                Label("Carry load",systemImage:"scalemass").font(.system(size:11,weight:.semibold)).foregroundStyle(encumbranceTint)
+                Text(String(format:"%.1f / %d lb",hero.carriedWeight,hero.carryCapacity)).font(.system(size:11,weight:.medium)).monospacedDigit()
+                if hero.includeCoinWeight == true && hero.coinWeight > 0 {
+                    Text(String(format:"(incl. %.1f lb coins)",hero.coinWeight)).font(.caption2).foregroundStyle(.secondary)
+                }
+                Text(hero.encumbranceState.label).font(.system(size:10,weight:.semibold))
+                    .padding(.horizontal,7).padding(.vertical,2).background(encumbranceTint.opacity(0.14),in:Capsule()).foregroundStyle(encumbranceTint)
+                Spacer()
+                Button("Weight rules…") { weightRules = true }.buttonStyle(.plain).font(.system(size:11,weight:.medium)).foregroundStyle(gold)
+                    .popover(isPresented:$weightRules) { weightRulesPopover }
+            }
+            GeometryReader { geo in
+                ZStack(alignment:.leading) {
+                    RoundedRectangle(cornerRadius:3).fill(ink.opacity(0.08))
+                    RoundedRectangle(cornerRadius:3).fill(encumbranceTint).frame(width:max(ratio > 0 ? 4 : 0, geo.size.width * ratio))
+                    if hero.useVariantEncumbrance == true {
+                        Rectangle().fill(ink.opacity(0.35)).frame(width:1,height:7).offset(x:geo.size.width / 3)
+                        Rectangle().fill(ink.opacity(0.35)).frame(width:1,height:7).offset(x:(geo.size.width * 2) / 3)
+                    }
+                }
+            }.frame(height:5)
+        }
+        .padding(.horizontal,12).padding(.vertical,9)
+        .background(surface,in:RoundedRectangle(cornerRadius:8))
+    }
+    private var weightRulesPopover: some View {
+        VStack(alignment:.leading,spacing:12) {
+            HStack { Text("Weight & Encumbrance").font(.headline); Spacer(); Button("Done") { weightRules = false } }
+            Toggle("Variant Encumbrance (5× / 10× / 15× STR)",isOn:Binding(get:{ hero.useVariantEncumbrance == true },set:{ hero.useVariantEncumbrance = $0 ? true : nil }))
+            Text("Encumbered above \(hero.encumberedThreshold) lb (−10 ft); Heavily encumbered above \(hero.heavilyEncumberedThreshold) lb (−20 ft & dis. on physical checks, saves, and attacks).").font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            Toggle("Include coin weight (50 coins = 1 lb)",isOn:Binding(get:{ hero.includeCoinWeight == true },set:{ hero.includeCoinWeight = $0 ? true : nil }))
+            Toggle("Double carrying capacity (Powerful Build / Large)",isOn:Binding(get:{ hero.doubleCarryCapacity == true },set:{ hero.doubleCarryCapacity = $0 ? true : nil }))
+            Text("Push, drag, or lift limit: \(hero.carryCapacity * 2) lb (30 × STR\(hero.doubleCarryCapacity == true ? " × 2" : "")).").font(.caption2).foregroundStyle(.secondary)
+        }.font(.system(size:12)).padding(18).frame(width:360).tint(gold)
+    }
 
 }
 struct ContainerEditor:View {
@@ -122,6 +174,7 @@ struct ContainerEditor:View {
     var body:some View { VStack(alignment:.leading,spacing:16) {
         Text("Equipment container").font(.title3.bold())
         TextField("Backpack, pouch, camp chest…",text:$storage.name).textFieldStyle(.roundedBorder).onSubmit { commit() }
+        Toggle("Ignore contents weight (Bag of Holding, mount, camp chest)",isOn:Binding(get:{ storage.ignoresContentsWeight == true },set:{ storage.ignoresContentsWeight = $0 ? true : nil })).font(.caption)
         Text("Items retain their quantity, weight, equipped state, and modifiers when moved. Removing a container returns its contents to Carried.").font(.caption).foregroundStyle(.secondary)
         HStack { Button("Cancel") { dismiss() }; Spacer(); Button("Save container") { commit() }.buttonStyle(.borderedProminent).disabled(!valid) }
     }.padding(22).frame(width:430).background(surface).foregroundStyle(ink).tint(gold) }
@@ -154,6 +207,7 @@ struct ItemDetails:View {
                     }.frame(maxWidth:.infinity,alignment:.leading).padding(.trailing,4)
                 }.frame(maxHeight:.infinity)
             }.padding(22).frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
+            .detailSwipeNavigation(canGoPrevious: position > 0, canGoNext: position < presentation.ids.count - 1) { navigate($0) }
             .sheet(isPresented:$editing) { ItemEditor(item:item,hero:hero) { updated in if let i = hero.items.firstIndex(where:{ $0.id == updated.id }) { hero.items[i] = updated } } }
         }
     }

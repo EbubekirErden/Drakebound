@@ -64,6 +64,47 @@ struct Attack: Codable, Identifiable, Equatable {
     var timing:ActionTiming?
     var automaticWeaponAttack:Bool?
 }
+struct WildShapeForm: Codable, Equatable {
+    var name: String
+    var type: String = "Beast"
+    var hp: Int
+    var maxHP: Int
+    var ac: Int
+    var speed: Int
+    var scores: [Int]
+    var traits: String? = nil
+    var attacks: [CreatureAttack] = []
+    var creatureID: UUID? = nil
+    var keepsCharacterHP: Bool? = nil
+
+    init(name:String,type:String = "Beast",hp:Int,maxHP:Int,ac:Int,speed:Int,scores:[Int],traits:String? = nil,attacks:[CreatureAttack] = [],creatureID:UUID? = nil,keepsCharacterHP:Bool? = nil) {
+        self.name = name; self.type = type; self.hp = max(0,hp); self.maxHP = max(1,maxHP)
+        self.ac = max(0,ac); self.speed = max(0,speed)
+        self.scores = scores.count == 6 ? scores : [10,10,10,10,10,10]
+        self.traits = traits; self.attacks = attacks; self.creatureID = creatureID; self.keepsCharacterHP = keepsCharacterHP
+    }
+    init(from creature:Creature,keepsCharacterHP:Bool = false) {
+        self.name = creature.name
+        self.type = creature.type.isEmpty ? creature.kind : creature.type
+        self.hp = max(1,creature.hp)
+        self.maxHP = max(1,creature.maximumHP)
+        self.ac = max(0,creature.ac)
+        self.speed = max(0,creature.speed)
+        self.scores = creature.scores.count == 6 ? creature.scores : [10,10,10,10,10,10]
+        let traitText = (creature.traits ?? []).map { "\($0.name): \($0.text)" }.joined(separator:"\n\n")
+        self.traits = traitText.isEmpty ? (creature.description.isEmpty ? nil : creature.description) : traitText
+        self.attacks = creature.attacks
+        self.creatureID = creature.id
+        self.keepsCharacterHP = keepsCharacterHP ? true : nil
+    }
+}
+enum DamageMultiplier: String, CaseIterable, Identifiable {
+    case normal = "1×"
+    case resistant = "½× Resist"
+    case vulnerable = "2× Vuln"
+    case immune = "0× Immune"
+    var id:String { rawValue }
+}
 struct Hero: Codable, Identifiable, Equatable {
     var id = UUID()
     var name = "New adventurer"
@@ -114,6 +155,11 @@ struct Hero: Codable, Identifiable, Equatable {
     var classLevels: [CharacterClassLevel]?
     var advancementHistory: [AdvancementRecord]?
     var slotsRecoverOnShortRest: Bool?
+    var pactSlots: Int?
+    var pactSlotsUsed: Int?
+    var pactSlotLevel: Int?
+    var wildShape: WildShapeForm?
+    var factionSymbol: Data?
     var trainingGrants:[TrainingGrant]?
     var ancestryFacts:[ReferenceField]?
     var backgroundFacts:[ReferenceField]?
@@ -123,6 +169,31 @@ struct Hero: Codable, Identifiable, Equatable {
     var concentrationSpellID:UUID?
     var actionUsage:[ActionUsage]?
     var favoriteActions:[SheetActionRef]?
+    var playerName:String?
+    var experiencePoints:String?
+    var personalityTraits:String?
+    var ideals:String?
+    var bonds:String?
+    var flaws:String?
+    var age:String?
+    var height:String?
+    var weight:String?
+    var eyes:String?
+    var skin:String?
+    var hair:String?
+    var appearanceNotes:String?
+    var alliesAndOrganizations:String?
+    var factionName:String?
+    var backstory:String?
+    var treasure:String?
+    var additionalFeatures:String?
+    var damageResistances:[String]?
+    var damageImmunities:[String]?
+    var damageVulnerabilities:[String]?
+    var useVariantEncumbrance:Bool?
+    var includeCoinWeight:Bool?
+    var doubleCarryCapacity:Bool?
+    var activeEffects:[ActiveEffect]?
     var proficiency: Int { 2 + (max(1, level)-1)/4 }
     func modifier(_ index: Int) -> Int { Int(floor(Double(effectiveScore(index)-10)/2)) }
     func skillBonus(_ name: String, _ ability: Int) -> Int { modifier(ability) + effectiveSkillRank(name) * proficiency + flat(["checks", "check.\(ability)", "skill.\(name)"]) }
@@ -132,9 +203,11 @@ struct Hero: Codable, Identifiable, Equatable {
     mutating func fullRest() { recoverRest(full:true) }
     private mutating func recoverRest(full:Bool) {
         endConcentration()
+        wildShape = nil
         if full { exhaustionLevel = 0 }
         else if (exhaustionLevel ?? 0) > 0 { exhaustionLevel = max(0,(exhaustionLevel ?? 0)-1) }
         hp = maximumHP; tempHP = 0; usedSlots = Array(repeating:0,count:9)
+        if pactSlots != nil { pactSlotsUsed = 0 }
         hitDiceUsed = full || edition == "2024" ? 0:max(0, hitDiceUsed - max(1,level/2))
         deathSuccesses = 0; deathFailures = 0
         resetCounters(for:full ? .fullRest:.longRest)
@@ -145,11 +218,88 @@ struct Hero: Codable, Identifiable, Equatable {
             hitDiceUsed = hitDicePools!.reduce(0) { $0 + $1.used }
         }
     }
+    static let standardDamageTypes = ["Acid","Bludgeoning","Cold","Fire","Force","Lightning","Necrotic","Piercing","Poison","Psychic","Radiant","Slashing","Thunder"]
+    var resistances: [String] {
+        var result = damageResistances ?? []
+        for r in (activeEffects ?? []).flatMap({ $0.resistances ?? [] }) {
+            if !result.contains(where: { $0.caseInsensitiveCompare(r) == .orderedSame }) { result.append(r) }
+        }
+        return result
+    }
+    var immunities: [String] { damageImmunities ?? [] }
+    var vulnerabilities: [String] { damageVulnerabilities ?? [] }
+    static func adjustedDamage(_ raw: Int, multiplier: DamageMultiplier) -> Int {
+        let clamped = max(0, raw)
+        switch multiplier {
+        case .normal: return clamped
+        case .resistant: return clamped / 2
+        case .vulnerable: return min(99999, clamped * 2)
+        case .immune: return 0
+        }
+    }
+    var druidLevel: Int {
+        let fromClasses = progressionClasses.reduce(0) { sum, record in
+            let base = ClassProfile.named(record.name)?.name ?? record.name
+            return base.caseInsensitiveCompare("Druid") == .orderedSame ? sum + record.level : sum
+        }
+        if fromClasses > 0 { return fromClasses }
+        return characterClass.localizedCaseInsensitiveContains("Druid") ? level : 0
+    }
+    var wildShapeResourceRef: ResourceRef? {
+        resourceChoices.first { $0.counter.name.localizedCaseInsensitiveContains("Wild Shape") }?.ref
+    }
+    var wildShapeCounter: ResourceCounter? {
+        wildShapeResourceRef.flatMap { resource($0) }
+    }
+    var canWildShape: Bool {
+        if wildShape != nil { return true }
+        if druidLevel >= 2 { return true }
+        let featureCounters = (featureEntries ?? []).compactMap(\.counter)
+        if (featureEntries ?? []).contains(where: { $0.name.localizedCaseInsensitiveContains("Wild Shape") }) { return true }
+        if features.localizedCaseInsensitiveContains("Wild Shape") { return true }
+        if ((counters ?? []) + featureCounters).contains(where: { $0.name.localizedCaseInsensitiveContains("Wild Shape") }) { return true }
+        if spells.contains(where: {
+            $0.name.localizedCaseInsensitiveContains("Polymorph") ||
+            $0.name.localizedCaseInsensitiveContains("Shapechange")
+        }) { return true }
+        if (creatures ?? []).contains(where: { $0.isWildShapeForm }) { return true }
+        return false
+    }
+    mutating func transformInto(_ creature:Creature, spendUse:Bool = false) {
+        let use2024 = edition == "2024"
+        wildShape = WildShapeForm(from:creature, keepsCharacterHP:use2024)
+        if use2024 && druidLevel > 0 {
+            tempHP = max(tempHP, druidLevel)
+        }
+        if spendUse, let ref = wildShapeResourceRef, var counter = resource(ref), counter.current > 0 {
+            counter.current -= 1
+            setResource(ref, counter)
+        }
+    }
+    mutating func revertWildShape() {
+        wildShape = nil
+    }
     mutating func damage(_ amount: Int) {
         guard amount > 0 else { return }
-        let remaining = max(0, amount - tempHP)
-        tempHP = max(0, tempHP - amount); hp = max(0, hp - remaining)
-        if hp == 0 { endConcentration() }
+        var remaining = max(0, amount - tempHP)
+        tempHP = max(0, tempHP - amount)
+        if var ws = wildShape, ws.keepsCharacterHP != true, remaining > 0 {
+            if remaining < ws.hp {
+                ws.hp -= remaining
+                wildShape = ws
+                remaining = 0
+            } else {
+                remaining -= ws.hp
+                wildShape = nil
+            }
+        }
+        if remaining > 0 {
+            hp = max(0, hp - remaining)
+        }
+        if hp == 0 {
+            wildShape = nil
+            endConcentration()
+        }
         else { queueConcentrationSave(damage:amount) }
     }
     static var sample: Hero {
@@ -233,6 +383,7 @@ func validate(_ archive: Archive) throws {
         try validateInventory(h)
         try validateContent(h)
         try validateActions(h)
+        try validateActiveEffects(h)
         try validateProgression(h)
         let allBonuses = (h.bonuses ?? []) + h.items.flatMap { $0.bonuses ?? [] }
         guard allBonuses.allSatisfy({ b in (-100...100).contains(b.amount) && (baseBonusTargets.contains(where:{ $0.0 == b.target }) || b.target.hasPrefix("attack.") || b.target.hasPrefix("damage.")) && (b.dice.isEmpty || (allowsBonusDice(b.target) && (try? Dice.roll(b.dice)) != nil)) }),

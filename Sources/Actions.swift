@@ -35,7 +35,7 @@ struct HitDicePool: Codable, Identifiable, Equatable {
     var total: Int
     var used = 0
 }
-enum CastMode: String, CaseIterable { case slot = "Spell slot", ritual = "Ritual", free = "Without slot" }
+enum CastMode: String, CaseIterable { case slot = "Spell slot", pactSlot = "Pact slot", ritual = "Ritual", free = "Without slot" }
 enum ActionError: LocalizedError {
     case noSlots, noFreeUses, notRitual, invalidRoll(String), missingSpell, cannotAct
     var errorDescription: String? {
@@ -76,6 +76,9 @@ extension Hero {
             case .slot:
                 guard let candidate = chosenLevel ?? availableSlot(for:spell), (spell.level...9).contains(candidate), slots[candidate-1] > usedSlots[candidate-1] else { throw ActionError.noSlots }
                 castLevel = candidate
+            case .pactSlot:
+                guard hasPactMagic, pactSlotsRemaining > 0, effectivePactSlotLevel >= spell.level else { throw ActionError.noSlots }
+                castLevel = effectivePactSlotLevel
             case .ritual: guard spell.ritual == true else { throw ActionError.notRitual }
             case .free:
                 guard spell.usesSlot == false || (spell.freeUses ?? 0) > 0 else { throw ActionError.noFreeUses }
@@ -87,18 +90,26 @@ extension Hero {
         let resolved = try automatic.map { try resolveRoll($0.expression(spell:spell,slot:castLevel),spell:spell,slot:castLevel) }
         let costs = [spell.resourceCost,automatic?.resourceCost].compactMap { $0 }
         try checkResources(costs)
-        var result = try automatic.map { try performNamedRoll($0,source:spell.name,spell:spell,slot:castLevel) } ?? RollResult(label:"Cast \(spell.name)",expression:spell.level == 0 ? "Cantrip cast · no spell slot required" : mode == .slot ? "Level \(castLevel) slot" : mode == .ritual ? "Ritual · add ritual casting time" : "Free use · no slot",dice:[],total:0,event:true)
+        var result = try automatic.map { try performNamedRoll($0,source:spell.name,spell:spell,slot:castLevel) } ?? RollResult(label:"Cast \(spell.name)",expression:spell.level == 0 ? "Cantrip cast · no spell slot required" : mode == .slot ? "Level \(castLevel) slot" : mode == .pactSlot ? "Level \(castLevel) Pact Magic slot" : mode == .ritual ? "Ritual · add ritual casting time" : "Free use · no slot",dice:[],total:0,event:true)
         spendResources(costs)
         if spell.level > 0 {
             if mode == .slot { usedSlots[castLevel-1] += 1 }
+            else if mode == .pactSlot { expendPactSlot() }
             else if mode == .free, let maximum = spell.freeUses, maximum > 0 { spells[index].freeRemaining = (spell.freeRemaining ?? maximum)-1 }
         }
         if resolved != nil { result.label += spell.level > 0 ? " · \(mode == .slot ? "slot \(castLevel)":mode.rawValue)" : " · cantrip, no slot" }
         if spell.requiresConcentration {
+            let previousID = concentrationSpellID
             let previous = concentratingSpell?.name
+            if let previousID, previousID != spell.id { endActiveEffect(forSourceID: previousID) }
             pendingConcentrationSaves = nil
             concentrationSpellID = spell.id
             result.detail = "Concentration: "+spell.name+(previous != nil && previous != spell.name ? " · replaces "+previous!:"")
+        }
+        if let spellEffect = builtSpellEffect(for: spell) {
+            activateEffect(spellEffect)
+            let note = "Active: \(spellEffect.name)" + (spellEffect.summary.isEmpty ? "" : " (\(spellEffect.summary))")
+            result.detail = [result.detail, note].compactMap { $0 }.joined(separator: " · ")
         }
         noteAction(SheetActionRef(kind:.spell,sourceID:spell.id))
         return result

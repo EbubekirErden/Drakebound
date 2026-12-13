@@ -1,11 +1,60 @@
 import Foundation
 
 enum CompendiumSearch {
+    private struct CachedEntry {
+        let name:String
+        let fields:[ReferenceField]
+        let template:CompendiumTemplate?
+        let classes:[String]
+        let baseHaystack:String
+        var descriptionHaystack:String?
+    }
+    private static let cacheLock = NSLock()
+    private static var cache:[UUID:CachedEntry] = [:]
+
     static func normalized(_ text:String) -> String {
-        text.folding(options:[.caseInsensitive,.diacriticInsensitive],locale:Locale(identifier:"en_US_POSIX")).trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !text.isEmpty else { return "" }
+        return text.folding(options:[.caseInsensitive,.diacriticInsensitive],locale:Locale(identifier:"en_US_POSIX")).trimmingCharacters(in:.whitespacesAndNewlines)
+    }
+    private static func prepared(for entry:CompendiumEntry,needDescription:Bool) -> CachedEntry {
+        cacheLock.lock()
+        if let existing = cache[entry.id], existing.name == entry.name, existing.fields == entry.fields, existing.template == entry.template {
+            if needDescription && existing.descriptionHaystack == nil {
+                cacheLock.unlock()
+                let desc = normalized(entry.text)
+                cacheLock.lock()
+                if var updated = cache[entry.id], updated.name == entry.name, updated.fields == entry.fields, updated.template == entry.template {
+                    updated.descriptionHaystack = desc
+                    cache[entry.id] = updated
+                    cacheLock.unlock()
+                    return updated
+                }
+            }
+            cacheLock.unlock()
+            return existing
+        }
+        cacheLock.unlock()
+
+        let classes = computeClassNames(entry)
+        let base = normalized([entry.name,entry.summary,classes.joined(separator:", "),entry.sourceDescription].joined(separator:" "))
+        let desc = needDescription ? normalized(entry.text) : nil
+        let built = CachedEntry(name:entry.name,fields:entry.fields,template:entry.template,classes:classes,baseHaystack:base,descriptionHaystack:desc)
+
+        cacheLock.lock()
+        cache[entry.id] = built
+        cacheLock.unlock()
+        return built
+    }
+    static func clearCache() {
+        cacheLock.lock()
+        cache.removeAll()
+        cacheLock.unlock()
+    }
+    private static func computeClassNames(_ entry:CompendiumEntry) -> [String] {
+        (entry.template?.spell?.classes ?? entry.value("classes")).components(separatedBy:",").map { $0.trimmingCharacters(in:.whitespacesAndNewlines) }.filter { !$0.isEmpty }
     }
     static func classNames(_ entry:CompendiumEntry) -> [String] {
-        (entry.template?.spell?.classes ?? entry.value("classes")).components(separatedBy:",").map { $0.trimmingCharacters(in:.whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        prepared(for:entry,needDescription:false).classes
     }
     static func matches(name:String,summary:String,classes:String,source:String,description:String = "",query:String,includeDescription:Bool = false) -> Bool {
         let terms = normalized(query).split(whereSeparator: \.isWhitespace).map(String.init)
@@ -14,8 +63,13 @@ enum CompendiumSearch {
         return terms.allSatisfy { haystack.contains($0) }
     }
     static func matches(_ entry:CompendiumEntry,query:String,includeDescription:Bool = false) -> Bool {
-        if normalized(query).isEmpty { return true }
-        return matches(name:entry.name,summary:entry.summary,classes:classNames(entry).joined(separator:", "),source:entry.sourceDescription,description:includeDescription ? entry.text:"",query:query,includeDescription:includeDescription)
+        let terms = normalized(query).split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !terms.isEmpty else { return true }
+        let idx = prepared(for:entry,needDescription:includeDescription)
+        if includeDescription, let desc = idx.descriptionHaystack {
+            return terms.allSatisfy { idx.baseHaystack.contains($0) || desc.contains($0) }
+        }
+        return terms.allSatisfy { idx.baseHaystack.contains($0) }
     }
     static func precedes(_ a:CompendiumEntry,_ b:CompendiumEntry,query:String) -> Bool {
         let query = normalized(query)

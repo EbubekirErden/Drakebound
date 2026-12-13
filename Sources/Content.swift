@@ -54,6 +54,7 @@ struct Creature: Codable, Identifiable, Equatable {
         set { active = newValue ? nil:false }
     }
     var isSummon: Bool { kind.caseInsensitiveCompare("Summon") == .orderedSame }
+    var isWildShapeForm: Bool { kind.caseInsensitiveCompare("Wild Shape") == .orderedSame }
     func modifier(_ index: Int) -> Int { Int(floor(Double(scores[index]-10)/2)) }
     mutating func damage(_ amount: Int) { hp = max(0,hp-max(0,amount)) }
     mutating func heal(_ amount: Int) { hp = min(maximumHP,hp+max(0,amount)) }

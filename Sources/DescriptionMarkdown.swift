@@ -4,7 +4,7 @@ import AppKit
 struct DescriptionText:View {
     var text:String
     var body:some View {
-        Text(DescriptionMarkdown.attributed(text)).font(.system(size:13)).lineSpacing(4).textSelection(.enabled).fixedSize(horizontal:false,vertical:true).frame(maxWidth:.infinity,alignment:.leading)
+        Text(DescriptionMarkdown.attributedWithDiceLinks(text)).tint(sky).font(.system(size:13)).lineSpacing(4).textSelection(.enabled).fixedSize(horizontal:false,vertical:true).frame(maxWidth:.infinity,alignment:.leading)
     }
 }
 

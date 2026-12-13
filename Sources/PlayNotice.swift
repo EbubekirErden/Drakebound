@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 struct PlayNotice:Identifiable {
     var id = UUID()
@@ -43,7 +44,7 @@ struct PlayNoticeView:View {
             if let detail = notice.detail {
                 Button("Details") { details = true }.buttonStyle(.plain).foregroundStyle(accent)
                     .popover(isPresented:$details) {
-                        ScrollView { Text(detail).font(.system(size:12)).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading).padding(16) }.frame(width:340,height:180)
+                        noticeDetailPopover(detail)
                     }
             }
             Button { store.notice = nil } label: { Image(systemName:"xmark").font(.system(size:10)) }
@@ -57,5 +58,33 @@ struct PlayNoticeView:View {
                 do { try await Task.sleep(nanoseconds:8_000_000_000) } catch { return }
                 if store.notice?.id == notice.id && !details { store.notice = nil }
             }
+    }
+    @ViewBuilder
+    private func noticeDetailPopover(_ detail:String) -> some View {
+        let maxTextWidth:CGFloat = 312
+        let bounds = (detail as NSString).boundingRect(
+            with:CGSize(width:maxTextWidth,height:.greatestFiniteMagnitude),
+            options:[.usesLineFragmentOrigin,.usesFontLeading],
+            attributes:[.font:NSFont.systemFont(ofSize:12)]
+        )
+        let paddedHeight = ceil(bounds.height) + 28
+        let boxWidth = min(340,max(190,ceil(bounds.width) + 32))
+        if paddedHeight <= 220 {
+            Text(detail)
+                .font(.system(size:12))
+                .textSelection(.enabled)
+                .frame(width:boxWidth - 28,alignment:.leading)
+                .fixedSize(horizontal:false,vertical:true)
+                .padding(14)
+        } else {
+            ScrollView {
+                Text(detail)
+                    .font(.system(size:12))
+                    .textSelection(.enabled)
+                    .frame(maxWidth:.infinity,alignment:.leading)
+                    .padding(14)
+            }
+            .frame(width:340,height:220)
+        }
     }
 }

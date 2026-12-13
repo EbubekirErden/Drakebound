@@ -20,7 +20,31 @@ enum DescriptionMarkdown {
     }
     static func attributed(_ text:String) -> AttributedString {
         let visible=text.components(separatedBy:"\n").map(displayLine).joined(separator:"\n")
-        return (try? AttributedString(markdown:visible,options:.init(interpretedSyntax:.inlineOnlyPreservingWhitespace))) ?? AttributedString(visible)
+        var result = (try? AttributedString(markdown:visible,options:.init(interpretedSyntax:.inlineOnlyPreservingWhitespace))) ?? AttributedString(visible)
+        let plain = String(result.characters)
+        let pattern = "(?i)\\b\\d{1,2}d(?:4|6|8|10|12|20|100)(?:\\s*[+-]\\s*(?:\\d{1,2}d(?:4|6|8|10|12|20|100)|\\d{1,3}))*\\b"
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return result }
+        let ns = plain as NSString
+        for match in regex.matches(in: plain, range: NSRange(location: 0, length: ns.length)) {
+            guard let stringRange = Range(match.range, in: plain),
+                  let attrRange = Range(stringRange, in: result) else { continue }
+            if result[attrRange].link != nil { continue }
+            let raw = String(plain[stringRange])
+            let clean = raw.lowercased().filter { !$0.isWhitespace }
+            guard let encoded = clean.addingPercentEncoding(withAllowedCharacters: .urlHostAllowed),
+                  let url = URL(string: "drakebound-roll://\(encoded)") else { continue }
+            result[attrRange].link = url
+        }
+        return result
+    }
+    static func attributedWithDiceLinks(_ text:String) -> AttributedString {
+        attributed(text)
+    }
+    static func diceRollFormula(from url: URL) -> String? {
+        guard url.scheme == "drakebound-roll" else { return nil }
+        let host = url.host ?? url.absoluteString.replacingOccurrences(of: "drakebound-roll://", with: "")
+        let clean = (host.removingPercentEncoding ?? host).trimmingCharacters(in: .whitespacesAndNewlines)
+        return clean.isEmpty ? nil : clean
     }
     static func displayLine(_ line:String) -> String {
         let trimmed=line.trimmingCharacters(in:.whitespaces)

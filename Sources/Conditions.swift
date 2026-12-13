@@ -66,7 +66,19 @@ extension Hero {
             if exhaustion >= 1 && (kind == .check || kind == .initiative) { disadvantage = true }
             if exhaustion >= 3 && (kind == .attack || kind == .save) { disadvantage = true }
         }
+        if useVariantEncumbrance == true && encumbranceState == .heavilyEncumbered {
+            if kind == .attack { disadvantage = true }
+            if (kind == .check || kind == .save), let ability, [0,1,2].contains(ability) { disadvantage = true }
+        }
         return advantage == disadvantage ? .normal:advantage ? .advantage:.disadvantage
+    }
+    var hasElvenAccuracy: Bool {
+        (featureEntries ?? []).contains { $0.name.localizedCaseInsensitiveContains("Elven Accuracy") }
+            || features.localizedCaseInsensitiveContains("Elven Accuracy")
+    }
+    func usesElvenAccuracy(for kind: D20Kind, ability: Int?) -> Bool {
+        guard kind == .attack, hasElvenAccuracy, let ability else { return false }
+        return [1, 3, 4, 5].contains(ability)
     }
     func performD20(_ expression:String,label:String,kind:D20Kind,ability:Int? = nil,manual:RollMode = .normal) throws -> RollResult {
         if kind == .attack && !canAct { throw ActionError.cannotAct }
@@ -74,7 +86,8 @@ extension Hero {
             return RollResult(label:label,expression:"Automatic failure · active condition",dice:[],total:0,event:true)
         }
         let adjusted = testPenalty == 0 ? expression:expression+signed(testPenalty)
-        return try Dice.d20(adjusted,label:label,mode:rollMode(for:kind,ability:ability,manual:manual))
+        let mode = rollMode(for:kind,ability:ability,manual:manual)
+        return try Dice.d20(adjusted,label:label,mode:mode,elvenAccuracy:usesElvenAccuracy(for:kind,ability:ability))
     }
     func performNamedRoll(_ roll:NamedRoll,source:String,spell:Spell? = nil,slot:Int = 0,manual:RollMode = .normal) throws -> RollResult {
         guard roll.upcast == nil || (roll.upcast!.valid && roll.kind == nil && (spell?.level ?? 0) > 0) else { throw ActionError.invalidRoll(roll.expression) }
@@ -103,10 +116,21 @@ extension Dice {
         }
         return low...high
     }
-    static func d20(_ expression:String,label:String,mode:RollMode) throws -> RollResult {
+    static func d20(_ expression:String,label:String,mode:RollMode,elvenAccuracy:Bool = false) throws -> RollResult {
         var result = try roll(expression,label:label)
         guard mode != .normal, expression.lowercased().filter({ !$0.isWhitespace }).hasPrefix("1d20"), result.sides.first == 20 else { return result }
         let first = result.dice[0]; let second = Int.random(in:1...20)
+        if mode == .advantage && elvenAccuracy {
+            let third = Int.random(in:1...20)
+            let kept = max(first, max(second, third))
+            result.total += kept - first
+            result.dice.insert(contentsOf:[second, third], at:1)
+            result.sides.insert(contentsOf:[20, 20], at:1)
+            result.keptD20 = kept
+            result.keptD20Index = first == kept ? 0 : (second == kept ? 1 : 2)
+            result.detail = "ADV (Elven Accuracy) · d20 \(first), \(second), \(third) → \(kept)"
+            return result
+        }
         let kept = mode == .advantage ? max(first,second):min(first,second)
         result.total += kept-first; result.dice.insert(second,at:1); result.sides.insert(20,at:1)
         result.keptD20 = kept

@@ -23,7 +23,7 @@ struct CombatPanel:View {
     var body:some View {
         VStack(alignment:.leading,spacing:14) {
             CombatVitals(hero:$hero,store:store,rest:rest)
-            CombatStatusRow(hero:$hero)
+            CombatStatusRow(hero:$hero,store:store)
             if width >= 560 {
                 HStack(alignment:.top,spacing:16) {
                     actionList.frame(maxWidth:.infinity)
@@ -41,7 +41,7 @@ struct CombatPanel:View {
         VStack(alignment:.leading,spacing:14) { ConcentrationStatus(hero:$hero,store:store);CombatSaves(hero:$hero,store:store);slots;resources }
     }
     @ViewBuilder var slots:some View {
-        if hero.slots.contains(where:{ $0 > 0 }) { SpellSlotGrid(hero:$hero,manage:nil) }
+        if hero.slots.contains(where:{ $0 > 0 }) || hero.hasPactMagic { SpellSlotGrid(hero:$hero,manage:nil) }
     }
     @ViewBuilder var resources:some View {
         if !hero.resourceChoices.isEmpty { CombatResources(hero:$hero) }
@@ -118,8 +118,13 @@ struct CombatVitals:View {
     @State private var adjustment:HealthAdjustment?
     @State private var hitDice = false
     @State private var breakdown = false
+    @State private var defenses = false
+    private var totalDefenses: Int { hero.resistances.count + hero.immunities.count + hero.vulnerabilities.count }
     var body:some View {
         VStack(alignment:.leading,spacing:12) {
+            if let ws = hero.wildShape {
+                wildShapeBanner(ws)
+            }
             HStack(spacing:16) {
                 VStack(alignment:.leading,spacing:6) {
                     HStack(alignment:.firstTextBaseline,spacing:5) {
@@ -130,25 +135,95 @@ struct CombatVitals:View {
                     }
                     HealthBar(hp:hero.hp,maximum:hero.maximumHP,height:5)
                 }.frame(minWidth:130,maxWidth:.infinity)
-                stat("AC","\(hero.armorClass)",explanation:hero.armorClassExplanation)
+                BuffedStatTile(hero:$hero,title:"AC",baseValue:"\(hero.armorClass - hero.activeEffectDelta(for:["ac"]))",value:"\(hero.armorClass)",icon:"shield",targets:["ac"],explanation:hero.armorClassExplanation,compact:true)
                 RollChoiceButton(explanation:hero.initiativeExplanation) { mode in
                     store.rollTyped(hero.expression("1d20",bonus:hero.initiative,targets:["initiative","checks","check.1"]),"Initiative",hero:hero,kind:.initiative,ability:1,mode:mode)
                 } label: { stat("INIT",signed(hero.initiative+hero.testPenalty),explanation:"Roll initiative") }
-                stat("SPEED","\(hero.movement)",explanation:"Current movement speed")
+                BuffedStatTile(hero:$hero,title:"SPEED",baseValue:"\(hero.movement - hero.activeEffectDelta(for:["speed"]))",value:"\(hero.movement)",icon:"figure.walk",targets:["speed"],explanation:"Movement speed: \(hero.movement) ft",compact:true)
             }
+            ActiveEffectsBar(hero:$hero,store:store)
             ControlFlowLayout(spacing:8) {
                 Button { adjustment = .damage } label: { Label("Damage",systemImage:"minus") }.buttonStyle(PageButtonStyle(color:coral)).foregroundStyle(coral)
                 Button { adjustment = .healing } label: { Label("Heal",systemImage:"plus") }.buttonStyle(PageButtonStyle(color:leaf)).foregroundStyle(leaf)
                 Button { adjustment = .temporary } label: { Text("Temp HP · \(hero.tempHP)").monospacedDigit() }.buttonStyle(PageButtonStyle()).foregroundStyle(sky)
                 Button { hitDice=true } label: { Label("Hit dice · \(max(0,hero.level-hero.hitDiceUsed))/\(hero.level)",systemImage:"dice") }.buttonStyle(PageButtonStyle())
                     .popover(isPresented:$hitDice) { HitDicePopup(hero:$hero,store:store) }
+                Button { defenses=true } label: { Label(totalDefenses > 0 ? "Defenses · \(totalDefenses)" : "Defenses",systemImage:"shield.lefthalf.filled") }.buttonStyle(PageButtonStyle())
+                    .popover(isPresented:$defenses) { DefensesPopover(hero:$hero) }
                 Button { hero.inspiration.toggle() } label: { Image(systemName:hero.inspiration ? "sparkles":"sparkle").foregroundStyle(hero.inspiration ? gold:.secondary) }.buttonStyle(PageButtonStyle()).accessibilityLabel("Inspiration").accessibilityValue(hero.inspiration ? "Available":"Not available")
                 Button("Rest…",action:rest).buttonStyle(PageButtonStyle())
+            }
+            if totalDefenses > 0 {
+                ControlFlowLayout(spacing:6) {
+                    ForEach(hero.resistances,id:\.self) { d in defenseTag("Resist", d, color: sky) }
+                    ForEach(hero.immunities,id:\.self) { d in defenseTag("Immune", d, color: leaf) }
+                    ForEach(hero.vulnerabilities,id:\.self) { d in defenseTag("Vuln", d, color: coral) }
+                }
             }
             if hero.hp == 0 || hero.deathSuccesses > 0 || hero.deathFailures > 0 { DeathSaveControl(hero:$hero,store:store) }
         }.padding(14).background(surface,in:RoundedRectangle(cornerRadius:10))
             .overlay(RoundedRectangle(cornerRadius:10).stroke(ink.opacity(0.08)))
             .popover(item:$adjustment) { HealthAmountPopup(hero:$hero,adjustment:$0) }
+    }
+    private func defenseTag(_ kind:String,_ type:String,color:Color) -> some View {
+        Button { defenses = true } label: {
+            Text("\(kind): \(type)").font(.system(size:10,weight:.medium)).padding(.horizontal,7).padding(.vertical,3)
+                .background(color.opacity(0.12),in:Capsule()).foregroundStyle(color)
+        }.buttonStyle(.plain)
+    }
+    func wildShapeBanner(_ ws:WildShapeForm)->some View {
+        let keepHP = ws.keepsCharacterHP == true
+        return VStack(alignment:.leading,spacing:8) {
+            HStack(spacing:10) {
+                Image(systemName:"pawprint.fill").foregroundStyle(leaf)
+                VStack(alignment:.leading,spacing:1) {
+                    HStack(spacing:6) {
+                        Text("WILD SHAPE · \(ws.name)").font(.system(size:12,weight:.bold)).foregroundStyle(leaf)
+                        if let c = hero.wildShapeCounter {
+                            Text("Uses \(c.current)/\(c.maximum)").font(.system(size:10,weight:.semibold)).monospacedDigit()
+                                .padding(.horizontal,6).padding(.vertical,1).background(leaf.opacity(0.15),in:Capsule()).foregroundStyle(leaf)
+                        }
+                    }
+                    if keepHP {
+                        Text("\(ws.type) · 2024 rules · Keeps PC HP · Temp HP \(hero.tempHP) · AC \(ws.ac) · Speed \(ws.speed) ft").font(.caption2).foregroundStyle(.secondary)
+                    } else {
+                        Text("\(ws.type) · 2014 Form HP \(ws.hp)/\(ws.maxHP) · AC \(ws.ac) · Speed \(ws.speed) ft").font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                Button(keepHP ? "2024 Temp HP" : "2014 Form HP") {
+                    hero.wildShape?.keepsCharacterHP = keepHP ? nil : true
+                }.buttonStyle(.bordered).controlSize(.mini).help("Switch between 2014 Form HP and 2024 Temp HP Wild Shape rules")
+                if !keepHP {
+                    Button("-1 HP") { hero.damage(1) }.buttonStyle(.bordered).controlSize(.mini).foregroundStyle(coral)
+                    Button("+5 HP") { hero.wildShape?.hp = min(ws.maxHP,ws.hp+5) }.buttonStyle(.bordered).controlSize(.mini).foregroundStyle(leaf)
+                }
+                Button("Revert form") { hero.revertWildShape() }.buttonStyle(.borderedProminent).controlSize(.mini).tint(leaf)
+            }
+            if !keepHP {
+                HealthBar(hp:ws.hp,maximum:ws.maxHP,height:4)
+            }
+            if !ws.attacks.isEmpty {
+                ControlFlowLayout(spacing:6) {
+                    ForEach(ws.attacks) { atk in
+                        HStack(spacing:4) {
+                            Text(atk.name).font(.caption2.weight(.semibold))
+                            Button("Hit \(signed(atk.bonus))") {
+                                store.roll("1d20\(signed(atk.bonus))","\(ws.name) · \(atk.name)")
+                            }.font(.caption2).buttonStyle(.bordered).controlSize(.mini).tint(sky)
+                            Button(atk.damage) {
+                                store.roll(atk.damage,"\(ws.name) · \(atk.name) damage")
+                            }.font(.caption2.monospaced()).buttonStyle(.bordered).controlSize(.mini).tint(coral)
+                        }
+                        .padding(.horizontal,6).padding(.vertical,3)
+                        .background(paper.opacity(0.6),in:RoundedRectangle(cornerRadius:6))
+                    }
+                }
+            }
+        }
+        .padding(10)
+        .background(leaf.opacity(0.10),in:RoundedRectangle(cornerRadius:8))
+        .overlay(RoundedRectangle(cornerRadius:8).stroke(leaf.opacity(0.35)))
     }
     func stat(_ title:String,_ value:String,explanation:String)->some View {
         VStack(spacing:4) {
@@ -158,8 +233,88 @@ struct CombatVitals:View {
     }
 }
 
+private struct DefensesPopover: View {
+    @Binding var hero: Hero
+    @State private var category = 0
+    @State private var customType = ""
+    @Environment(\.dismiss) private var dismiss
+    private var currentList: [String] {
+        switch category {
+        case 0: return hero.resistances
+        case 1: return hero.immunities
+        default: return hero.vulnerabilities
+        }
+    }
+    private var activeTint: Color { category == 0 ? sky : category == 1 ? leaf : coral }
+    var body: some View {
+        VStack(alignment:.leading,spacing:12) {
+            HStack { Text("Damage defenses").font(.headline); Spacer(); Button("Done") { dismiss() } }
+            Picker("Defense kind",selection:$category) {
+                Text("Resistances (\(hero.resistances.count))").tag(0)
+                Text("Immunities (\(hero.immunities.count))").tag(1)
+                Text("Vulnerabilities (\(hero.vulnerabilities.count))").tag(2)
+            }.pickerStyle(.segmented).labelsHidden()
+            ControlFlowLayout(spacing:6) {
+                ForEach(Hero.standardDamageTypes,id:\.self) { dmg in
+                    let active = currentList.contains { $0.caseInsensitiveCompare(dmg) == .orderedSame }
+                    Button {
+                        toggle(dmg)
+                    } label: {
+                        Text(dmg).font(.system(size:11,weight:active ? .semibold : .regular))
+                            .padding(.horizontal,9).padding(.vertical,5)
+                            .background((active ? activeTint : ink).opacity(active ? 0.18 : 0.06),in:RoundedRectangle(cornerRadius:6))
+                            .foregroundStyle(active ? activeTint : ink)
+                    }.buttonStyle(.plain)
+                }
+            }
+            let customs = currentList.filter { item in !Hero.standardDamageTypes.contains { $0.caseInsensitiveCompare(item) == .orderedSame } }
+            if !customs.isEmpty {
+                ControlFlowLayout(spacing:6) {
+                    ForEach(customs,id:\.self) { custom in
+                        Button { toggle(custom) } label: {
+                            Label(custom,systemImage:"xmark.circle.fill").font(.system(size:11))
+                                .padding(.horizontal,8).padding(.vertical,4)
+                                .background(activeTint.opacity(0.16),in:Capsule()).foregroundStyle(activeTint)
+                        }.buttonStyle(.plain)
+                    }
+                }
+            }
+            HStack(spacing:8) {
+                TextField("Custom (e.g. Nonmagical B/P/S, Spells)",text:$customType).textFieldStyle(.roundedBorder).onSubmit(addCustom)
+                Button("Add",action:addCustom).disabled(customType.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+            }.font(.caption)
+        }.padding(18).frame(width:390).tint(activeTint)
+    }
+    private func addCustom() {
+        let clean = customType.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !clean.isEmpty, clean.count <= 60 else { return }
+        if !currentList.contains(where: { $0.caseInsensitiveCompare(clean) == .orderedSame }) {
+            setList(currentList + [clean])
+        }
+        customType = ""
+    }
+    private func toggle(_ type:String) {
+        var list = currentList
+        if let idx = list.firstIndex(where: { $0.caseInsensitiveCompare(type) == .orderedSame }) {
+            list.remove(at: idx)
+        } else {
+            list.append(type)
+        }
+        setList(list)
+    }
+    private func setList(_ list:[String]) {
+        let value = list.isEmpty ? nil : list
+        switch category {
+        case 0: hero.damageResistances = value
+        case 1: hero.damageImmunities = value
+        default: hero.damageVulnerabilities = value
+        }
+    }
+}
+
 private struct CombatSpellcastingStats:View {
     var hero:Hero
+    @ObservedObject var store:Store
     var ability:Int
     private var caster:Hero {
         var value = hero
@@ -172,16 +327,22 @@ private struct CombatSpellcastingStats:View {
                 .font(.system(size:11,weight:.medium)).foregroundStyle(sky)
             Text("Save DC \(caster.spellDC)").help(caster.spellDCExplanation)
                 .accessibilityLabel(abilities[ability]+" spell save DC \(caster.spellDC)")
-            Text("Attack "+signed(caster.spellAttack+caster.testPenalty)).help(caster.spellAttackExplanation)
-                .accessibilityLabel(abilities[ability]+" spell attack bonus "+signed(caster.spellAttack+caster.testPenalty))
+            RollChoiceButton(explanation:caster.spellAttackExplanation) { mode in
+                store.rollSpellAttack(hero:hero,ability:ability,mode:mode)
+            } label: {
+                Text("Attack "+signed(caster.spellAttack+caster.testPenalty))
+                    .foregroundStyle(sky).padding(.horizontal,7).padding(.vertical,3)
+                    .background(sky.opacity(0.08),in:RoundedRectangle(cornerRadius:5))
+            }.accessibilityLabel(abilities[ability]+" spell attack bonus "+signed(caster.spellAttack+caster.testPenalty))
         }.font(.system(size:12,weight:.semibold)).monospacedDigit()
-            .padding(.horizontal,12).padding(.vertical,9)
+            .padding(.horizontal,12).padding(.vertical,7)
             .background(surface,in:RoundedRectangle(cornerRadius:8))
     }
 }
 
 struct CombatStatusRow:View {
     @Binding var hero:Hero
+    @ObservedObject var store:Store
     @State private var manage = false
     private var castingAbilities:[Int] {
         Set([hero.castingAbility]+hero.spells.compactMap(\.castingAbility)).filter { abilities.indices.contains($0) }.sorted()
@@ -190,7 +351,7 @@ struct CombatStatusRow:View {
         ControlFlowLayout(spacing:8) {
             if hero.slots.contains(where:{ $0 > 0 }) || !hero.spells.isEmpty {
                 ForEach(castingAbilities,id:\.self) { ability in
-                    CombatSpellcastingStats(hero:hero,ability:ability)
+                    CombatSpellcastingStats(hero:hero,store:store,ability:ability)
                 }
             }
             Button { manage=true } label: { Label("Conditions",systemImage:"waveform.path.ecg") }.buttonStyle(.plain).font(.system(size:12,weight:.medium)).foregroundStyle(accent)

@@ -302,8 +302,8 @@ struct CreaturesPanel: View {
     var creatures: Binding<[Creature]> { Binding(get:{ hero.creatures ?? [] },set:{ hero.creatures = $0 }) }
     var body: some View {
         VStack(alignment:.leading,spacing:16) {
-            PageToolbar(title:"Creatures",subtitle:"Companions, summons, and encounters",color:leaf,searchTitle:"Search creatures",query:$search) {
-                Button { browsing=true } label: { Label("Add creature",systemImage:"plus") }.buttonStyle(PageButtonStyle(color:leaf,prominent:true)).popover(isPresented:$browsing) { CreatureQuickAdd(entries:store.compendium.filter { $0.category == .monster }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending },characterName:hero.name,onAdd:{ hero.creatures=(hero.creatures ?? [])+[$0] },onCustom:{ editing=Creature() }) }
+            PageToolbar(title:"Creatures",subtitle:"Companions, summons, wild shapes, and encounters",color:leaf,searchTitle:"Search creatures",query:$search) {
+                Button { browsing=true } label: { Label("Add creature",systemImage:"plus") }.buttonStyle(PageButtonStyle(color:leaf,prominent:true)).popover(isPresented:$browsing) { CreatureQuickAdd(entries:store.compendium.filter { $0.category == .monster }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending },characterName:hero.name,canWildShape:hero.canWildShape,onAdd:{ hero.creatures=(hero.creatures ?? [])+[$0] },onCustom:{ editing=Creature() }) }
             }
             if creatures.wrappedValue.isEmpty { creatureEmptyState("Make room for a companion","Browse the compendium or create a custom creature with portraits, stats, HP, and attacks.") }
             let matching = creatures.wrappedValue.filter { matches($0) }
@@ -313,7 +313,19 @@ struct CreaturesPanel: View {
             }
             ForEach(creatures) { $creature in
                 if matches(creature) && creature.isActive {
-                    CreatureCard(creature:$creature,store:store,deactivate:{ hero.setCreatureActive(creature.id,false) },edit:{ editing = creature },remove:{ let id = creature.id; hero.creatures?.removeAll { $0.id == id } }).id(creature.id)
+                    let wildShapeAction:(()->Void)? = hero.canWildShape ? {
+                        hero.transformInto(creature, spendUse:true)
+                        let usesText = hero.wildShapeCounter.map { " · Uses \($0.current)/\($0.maximum)" } ?? ""
+                        let detailText: String
+                        if hero.wildShape?.keepsCharacterHP == true {
+                            detailText = "2024 Wild Shape · Keeps PC HP · Temp HP \(hero.tempHP) · AC \(creature.ac) · Speed \(creature.speed) ft\(usesText). View controls in Combat or Play Strip."
+                        } else {
+                            detailText = "Form HP \(creature.hp) · AC \(creature.ac) · Speed \(creature.speed) ft\(usesText). Damage hits form HP first. View controls in Combat or Play Strip."
+                        }
+                        store.notify("Wild Shaped into \(creature.name)",detail:detailText,heroID:hero.id)
+                    } : nil
+                    let wildShapeTitle = hero.wildShapeCounter.map { "Wild Shape (\($0.current)/\($0.maximum))" } ?? "Wild Shape"
+                    CreatureCard(creature:$creature,store:store,deactivate:{ hero.setCreatureActive(creature.id,false) },edit:{ editing = creature },remove:{ let id = creature.id; hero.creatures?.removeAll { $0.id == id } },wildShapeLabel:wildShapeTitle,wildShape:wildShapeAction).id(creature.id)
                 }
             }
             if matching.contains(where:{ !$0.isActive }) {
@@ -343,6 +355,8 @@ struct CreatureCard: View {
     var deactivate:()->Void
     var edit:()->Void
     var remove:()->Void
+    var wildShapeLabel = "Wild Shape"
+    var wildShape:(()->Void)? = nil
     @State private var detail:CreatureAttack?
     @State private var health:HealthAdjustment?
     @State private var expanded:Set<UUID> = []
@@ -354,7 +368,7 @@ struct CreatureCard: View {
                 Button { health=nil;detail=nil;withAnimation(reduceMotion ? nil:.easeInOut(duration:0.18)) { cardExpanded.toggle() } } label: {
                     HStack(spacing:8) { Image(systemName:cardExpanded ? "chevron.down":"chevron.right").font(.system(size:11,weight:.semibold)).frame(width:16);Text(creature.name).font(.system(size:13,weight:.semibold));if !cardExpanded { Text("\(creature.hp)/\(creature.maximumHP) HP · AC \(creature.ac)").font(.caption).foregroundStyle(.secondary) } }.contentShape(Rectangle())
                 }.buttonStyle(.plain).help(cardExpanded ? "Collapse creature card":"Expand creature card").accessibilityLabel((cardExpanded ? "Collapse ":"Expand ")+creature.name).accessibilityValue(cardExpanded ? "Expanded":"Collapsed")
-                Spacer();Label("Active in play",systemImage:"checkmark.circle.fill").font(.caption).foregroundStyle(accent);Button(action:deactivate) { Label(creature.isSummon ? "Dismiss":"Deactivate",systemImage:"moon.zzz").padding(.horizontal,6).frame(minHeight:28).contentShape(Rectangle()) }.buttonStyle(.bordered).tint(gold).font(.caption).help("Move to Inactive without changing HP or notes").accessibilityLabel((creature.isSummon ? "Dismiss ":"Deactivate ")+creature.name) }
+                Spacer();Label(creature.isWildShapeForm ? "Wild Shape form":"Active in play",systemImage:creature.isWildShapeForm ? "pawprint":"checkmark.circle.fill").font(.caption).foregroundStyle(creature.isWildShapeForm ? leaf:accent);if let wildShape { Button(action:wildShape) { Label(wildShapeLabel,systemImage:"pawprint.fill").padding(.horizontal,6).frame(minHeight:28).contentShape(Rectangle()) }.buttonStyle(.bordered).tint(leaf).font(.caption).help("Transform into this creature form") };Button(action:deactivate) { Label(creature.isSummon ? "Dismiss":"Deactivate",systemImage:"moon.zzz").padding(.horizontal,6).frame(minHeight:28).contentShape(Rectangle()) }.buttonStyle(.bordered).tint(gold).font(.caption).help("Move to Inactive without changing HP or notes").accessibilityLabel((creature.isSummon ? "Dismiss ":"Deactivate ")+creature.name) }
             if cardExpanded {
             if creature.imageLayout == nil || creature.imageLayout == .banner {
                 if creature.image != nil { CreatureBanner(creature:$creature,height:140,showsName:false,edit:edit,remove:remove) }
@@ -443,7 +457,7 @@ struct CreatureEditor:View {
             HStack { Text("Creature").font(.system(size:20,weight:.semibold)); Spacer(); Button("Cancel") { dismiss() }.buttonStyle(PageButtonStyle()); Button("Save creature") { creature.hp = min(creature.hp,creature.maximumHP); if saveToCompendium { saveTemplate?(TemplateFactory.creature(creature)) }; onSave(creature); dismiss() }.buttonStyle(PageButtonStyle(prominent:true)).disabled(!valid) }
             SaveTemplateToggle(selected:$saveToCompendium)
             ScrollView { VStack(spacing:12) {
-                EditorGroup(title:"Identity") { TextField("Creature name",text:$creature.name); HStack { Picker("Role",selection:$creature.kind) { ForEach(["Companion","Familiar","Summon","Encounter","Reference"],id:\.self) { Text($0).tag($0) } }; TextField("Size / type / challenge",text:$creature.type) }; DisclosureGroup("Image") { PictureControls(data:$creature.image,label:"Creature image") } }
+                EditorGroup(title:"Identity") { TextField("Creature name",text:$creature.name); HStack { Picker("Role",selection:$creature.kind) { ForEach(["Companion","Familiar","Summon","Wild Shape","Encounter","Reference"],id:\.self) { Text($0).tag($0) } }; TextField("Size / type / challenge",text:$creature.type) }; DisclosureGroup("Image") { PictureControls(data:$creature.image,label:"Creature image") } }
                 EditorGroup(title:"Notes & full source") { BorderedTextEditor(text:$creature.description,height:90,markdown:true) }
                 EditorColumns {
                 EditorGroup(title:"Combat stats") {

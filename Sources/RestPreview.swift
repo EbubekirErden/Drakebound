@@ -25,6 +25,12 @@ struct RestPreview {
             "L\(i+1) "+change(max(0,hero.slots[i]-hero.usedSlots[i]),max(0,recovered.slots[i]-recovered.usedSlots[i]))
         }
         if !slots.isEmpty { rows.append(Row(title:"Slots left",value:slots.joined(separator:" · "))) }
+        if hero.hasPactMagic {
+            rows.append(Row(title:"Pact Magic (Lv \(hero.effectivePactSlotLevel))",value:change(hero.pactSlotsRemaining,recovered.pactSlotsRemaining)+" / \(hero.pactSlots ?? 0)"))
+        }
+        if hero.wildShape != nil && recovered.wildShape == nil {
+            rows.append(Row(title:"Wild Shape",value:"Reverts to normal form"))
+        }
         rows.append(Row(title:"Hit dice left",value:change(max(0,hero.level-hero.hitDiceUsed),max(0,recovered.level-recovered.hitDiceUsed))+" / \(hero.level)"))
         if (hero.exhaustionLevel ?? 0) > 0 { rows.append(Row(title:"Exhaustion",value:change(hero.exhaustionLevel ?? 0,recovered.exhaustionLevel ?? 0))) }
         if hero.tempHP != recovered.tempHP { rows.append(Row(title:"Temporary HP",value:change(hero.tempHP,recovered.tempHP))) }

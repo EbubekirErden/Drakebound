@@ -8,7 +8,11 @@ struct ConcentrationSave:Codable,Identifiable,Equatable {
 }
 extension Hero {
     var concentrationSaves:[ConcentrationSave] { (pendingConcentrationSaves ?? []).filter { $0.spellID == concentrationSpellID && concentratingSpell != nil && hp > 0 && !isIncapacitated } }
-    mutating func endConcentration() { concentrationSpellID = nil; pendingConcentrationSaves = nil }
+    mutating func endConcentration() {
+        if let sid = concentrationSpellID { endActiveEffect(forSourceID: sid) }
+        concentrationSpellID = nil
+        pendingConcentrationSaves = nil
+    }
     mutating func queueConcentrationSave(damage:Int) {
         reconcileConcentration()
         guard damage > 0,let id = concentrationSpellID else { return }

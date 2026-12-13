@@ -103,6 +103,116 @@ import Foundation
         do { try validate(brokenContent); fatalError("Accepted invalid creature attack") } catch { }
         brokenContent = content; brokenContent.heroes[0].journalEntries?.append(story.journalEntries![0])
         do { try validate(brokenContent); fatalError("Accepted duplicate notes") } catch { }
-        print("PASS: rules, modifiers, dice, XML, counters, legacy migration, journal migration, creature stats/validation, and image-inclusive backup round-trip")
+
+        // Pact Magic + Short Rest + Casting
+        var warlock = Hero.sample
+        warlock.pactSlots = 2
+        warlock.pactSlotLevel = 3
+        let fireSpell = Spell(name:"Hunger of Hadar",level:3,school:"Conjuration",prepared:true)
+        warlock.spells = [fireSpell]
+        _ = try warlock.cast(fireSpell.id,mode:.pactSlot)
+        assert(warlock.pactSlotsRemaining == 1)
+        let previewShort = RestPreview(hero:warlock,event:.shortRest)
+        assert(previewShort.rows.contains { $0.title.contains("Pact Magic") && $0.value.contains("1 → 2") })
+        warlock.resetCounters(for:.shortRest)
+        assert(warlock.pactSlotsRemaining == 2)
+
+        // Wild Shape Feature Gating, Role, Transform, Overflow Damage, and Long Rest Revert
+        var nonDruid = Hero.sample
+        nonDruid.characterClass = "Fighter"
+        nonDruid.level = 5
+        nonDruid.features = "Second Wind"
+        nonDruid.featureEntries = []
+        nonDruid.spells = []
+        assert(!nonDruid.canWildShape)
+        var druid1 = nonDruid
+        druid1.characterClass = "Druid"
+        druid1.level = 1
+        druid1.classLevels = [CharacterClassLevel(name:"Druid",level:1,hitDie:8,casting:.full)]
+        assert(!druid1.canWildShape)
+        var druid2 = druid1
+        druid2.level = 2
+        druid2.classLevels = [CharacterClassLevel(name:"Druid [2024]",level:2,hitDie:8,casting:.full)]
+        assert(druid2.canWildShape)
+        var polyMage = nonDruid
+        polyMage.spells = [Spell(name:"Polymorph",level:4,school:"Transmutation")]
+        assert(polyMage.canWildShape)
+        var bearForm = Creature(name:"Black Bear",kind:"Wild Shape",type:"Medium beast",hp:19,maximumHP:19,ac:11,speed:30)
+        assert(bearForm.isWildShapeForm)
+
+        var druid = Hero.sample
+        druid.scores = [8,12,14,10,18,10]
+        druid.hp = 35
+        druid.maxHP = 35
+        druid.tempHP = 0
+        let direWolf = Creature(name:"Dire Wolf",kind:"Companion",type:"Large beast",hp:37,maximumHP:37,ac:14,speed:50,scores:[17,15,15,3,12,7],attacks:[CreatureAttack(name:"Bite",bonus:5,damage:"2d6+3")])
+        druid.transformInto(direWolf)
+        assert(druid.armorClass == 14 && druid.movement == 50 && druid.effectiveScore(0) == 17 && druid.effectiveScore(3) == 10)
+        druid.damage(20)
+        assert(druid.wildShape?.hp == 17 && druid.hp == 35)
+        druid.damage(20)
+        assert(druid.wildShape == nil && druid.hp == 32)
+        druid.transformInto(direWolf)
+        druid.longRest()
+        assert(druid.wildShape == nil)
+
+        // 2024 Wild Shape (keeps PC HP, grants Temp HP = Druid level, spends Wild Shape counter)
+        var druid2024 = Hero.sample
+        druid2024.rulesEdition = "2024"
+        druid2024.level = 3
+        druid2024.classLevels = [CharacterClassLevel(name:"Druid [2024]",level:3,hitDie:8,casting:.full)]
+        druid2024.hp = 22
+        druid2024.maxHP = 22
+        druid2024.tempHP = 0
+        druid2024.counters = [ResourceCounter(name:"Wild Shape",current:2,maximum:2,reset:.shortRest)]
+        druid2024.transformInto(direWolf,spendUse:true)
+        assert(druid2024.wildShape?.keepsCharacterHP == true && druid2024.tempHP == 3 && druid2024.wildShapeCounter?.current == 1)
+        druid2024.damage(10)
+        assert(druid2024.tempHP == 0 && druid2024.hp == 15 && druid2024.wildShape != nil)
+        druid2024.damage(20)
+        assert(druid2024.hp == 0 && druid2024.wildShape == nil)
+
+        // Damage Defenses & Multipliers
+        assert(Hero.adjustedDamage(37,multiplier:.resistant) == 18)
+        assert(Hero.adjustedDamage(37,multiplier:.vulnerable) == 74)
+        assert(Hero.adjustedDamage(37,multiplier:.immune) == 0)
+        var defended = Hero.sample
+        defended.damageResistances = ["Fire","Cold"]
+        defended.damageImmunities = ["Poison"]
+        defended.damageVulnerabilities = ["Radiant"]
+        let defendedRoundTrip = try JSONDecoder().decode(Archive.self,from:JSONEncoder().encode(Archive(heroes:[defended],library:[])))
+        assert(defendedRoundTrip.heroes[0].resistances == ["Fire","Cold"] && defendedRoundTrip.heroes[0].immunities == ["Poison"] && defendedRoundTrip.heroes[0].vulnerabilities == ["Radiant"])
+
+        // Carrying Capacity, Variant Encumbrance, Coin Weight, and Ignored Containers
+        var packer = Hero.sample
+        packer.scores = [10,10,10,10,10,10]
+        packer.speed = 30
+        packer.gold = 250
+        packer.includeCoinWeight = true
+        let bag = EquipmentContainer(name:"Bag of Holding",ignoresContentsWeight:true)
+        packer.equipmentContainers = [bag]
+        packer.items = [
+            Item(name:"Scale Mail",quantity:1,weight:45),
+            Item(name:"Anvil",quantity:1,weight:200,containerID:bag.id)
+        ]
+        assert(packer.carryCapacity == 150)
+        assert(abs(packer.coinWeight - 5.0) < 0.001)
+        assert(abs(packer.carriedWeight - 50.0) < 0.001 && packer.encumbranceState == .normal)
+        packer.useVariantEncumbrance = true
+        packer.items.append(Item(name:"Crowbar",quantity:1,weight:5))
+        assert(packer.encumbranceState == .encumbered && packer.movement == 20)
+        packer.items.append(Item(name:"Heavy Chest",quantity:1,weight:50))
+        assert(packer.encumbranceState == .heavilyEncumbered && packer.movement == 10)
+        assert(packer.rollMode(for:.attack) == .disadvantage && packer.rollMode(for:.save,ability:0) == .disadvantage && packer.rollMode(for:.save,ability:3) == .normal)
+        packer.doubleCarryCapacity = true
+        assert(packer.carryCapacity == 300 && packer.encumbranceState == .encumbered)
+
+        // Faction Symbol Persistence
+        var heraldHero = Hero.sample
+        heraldHero.factionSymbol = Data([0x89,0x50,0x4E,0x47])
+        let heraldArchive = try JSONDecoder().decode(Archive.self,from:JSONEncoder().encode(Archive(heroes:[heraldHero],library:[])))
+        assert(heraldArchive.heroes[0].factionSymbol == heraldHero.factionSymbol)
+
+        print("PASS: rules, modifiers, dice, XML, counters, legacy migration, journal migration, creature stats/validation, image-inclusive backup round-trip, pact magic, wild shape, and faction symbol")
     }
 }

@@ -10,6 +10,7 @@ struct SpellSlotGrid:View {
                 Spacer(minLength:4)
                 if let manage { Button("Manage",action:manage).buttonStyle(.plain).font(.system(size:11)).foregroundStyle(sky) }
             }
+            if hero.hasPactMagic { pactSlotCard }
             LazyVGrid(columns:[GridItem(.flexible(),spacing:8),GridItem(.flexible(),spacing:8)],spacing:8) {
                 ForEach(0..<9,id:\.self) { index in
                     if hero.slots[index] > 0 {
@@ -17,8 +18,28 @@ struct SpellSlotGrid:View {
                     }
                 }
             }
-            if !hero.slots.contains(where:{ $0 > 0 }) { Text("No spell slots configured").font(.system(size:11)).foregroundStyle(.secondary) }
+            if !hero.slots.contains(where:{ $0 > 0 }) && !hero.hasPactMagic { Text("No spell slots configured").font(.system(size:11)).foregroundStyle(.secondary) }
         }.padding(12).background(surface,in:RoundedRectangle(cornerRadius:10)).overlay(RoundedRectangle(cornerRadius:10).stroke(ink.opacity(0.07)))
+    }
+    var pactSlotCard:some View {
+        let total = hero.pactSlots ?? 0, left = hero.pactSlotsRemaining
+        return VStack(spacing:7) {
+            HStack(spacing:4) {
+                Text("Pact Magic · Lv \(hero.effectivePactSlotLevel)").font(.system(size:10,weight:.semibold)).foregroundStyle(gold)
+                Text("Short rest").font(.system(size:8,weight:.bold)).padding(.horizontal,5).padding(.vertical,1.5).background(gold.opacity(0.14),in:Capsule()).foregroundStyle(gold)
+                Spacer(minLength:0)
+                Text("\(left)/\(total)").font(.system(size:12,weight:.semibold,design:.rounded)).monospacedDigit().foregroundStyle(left == 0 ? Color.secondary:gold)
+            }
+            HStack(spacing:4) {
+                Button { hero.expendPactSlot() } label: { Image(systemName:"minus").frame(width:22,height:22).contentShape(Rectangle()) }.disabled(left == 0).accessibilityLabel("Spend Pact Magic slot")
+                GeometryReader { geometry in
+                    Capsule().fill(gold.opacity(0.14))
+                        .overlay(alignment:.leading) { Capsule().fill(gold).frame(width:geometry.size.width*CGFloat(left)/CGFloat(max(1,total))) }
+                }.frame(height:4).accessibilityHidden(true)
+                Button { hero.restorePactSlot() } label: { Image(systemName:"plus").frame(width:22,height:22).contentShape(Rectangle()) }.disabled((hero.pactSlotsUsed ?? 0) == 0).accessibilityLabel("Restore Pact Magic slot")
+            }.font(.system(size:10)).buttonStyle(.plain).foregroundStyle(gold)
+        }.padding(8).background(paper.opacity(0.6),in:RoundedRectangle(cornerRadius:7))
+            .accessibilityElement(children:.contain).accessibilityLabel("Pact Magic level \(hero.effectivePactSlotLevel), \(left) of \(total) slots remaining")
     }
     func slot(_ index:Int)->some View {
         let total = hero.slots[index],left = max(0,hero.slots[index]-hero.usedSlots[index])

@@ -97,4 +97,65 @@ enum CompendiumImport {
         for entry in incoming where keys.insert(entry.identityKey).inserted { result.append(entry) }
         return result
     }
+    static func hydrateLanternkeepMetadata(_ entries:[CompendiumEntry],from data:Data) -> [CompendiumEntry] {
+        guard let root = try? JSONSerialization.jsonObject(with:data) else { return entries }
+        let rawList:[[String:Any]]
+        if let arr = root as? [[String:Any]] { rawList = arr }
+        else if let obj = root as? [String:Any], let comp = obj["compendium"] as? [[String:Any]] { rawList = comp }
+        else { return entries }
+        var byID:[String:[String:Any]] = [:]
+        for item in rawList {
+            if let id = item["id"] as? String { byID[id.lowercased()] = item }
+        }
+        return entries.map { entry in
+            guard entry.category == .monster, entry.template?.creature == nil, let raw = byID[entry.id.uuidString.lowercased()] else { return entry }
+            let lkCreature = raw["lanternkeepCreature"] as? [String:Any]
+            let imageData = (raw["lanternkeepImage"] as? String).flatMap { Data(base64Encoded:$0,options:.ignoreUnknownCharacters) }
+                ?? (lkCreature?["image"] as? String).flatMap { Data(base64Encoded:$0,options:.ignoreUnknownCharacters) }
+            guard lkCreature != nil || imageData != nil else { return entry }
+            var creature = entry.creature()
+            if let imageData, imageData.count <= 5_000_000 { creature.image = imageData }
+            if let lk = lkCreature {
+                if let name = lk["name"] as? String, !name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty { creature.name = name }
+                if let hp = lk["hp"] as? Int { creature.maximumHP = max(1,min(99999,hp)); creature.hp = creature.maximumHP }
+                if let ac = lk["ac"] as? Int { creature.ac = max(0,min(50,ac)) }
+                if let type = lk["type"] as? String, !type.isEmpty {
+                    let crText = (lk["cr"] as? Double).map { $0 == 0.125 ? "CR 1/8":$0 == 0.25 ? "CR 1/4":$0 == 0.5 ? "CR 1/2":$0.truncatingRemainder(dividingBy:1) == 0 ? "CR \(Int($0))":"CR \($0)" } ?? ""
+                    creature.type = [type,crText].filter { !$0.isEmpty }.joined(separator:" · ")
+                }
+                if let speedText = lk["speed"] as? String, let digits = Int(speedText.drop(while:{ !$0.isNumber }).prefix(while:\.isNumber)) {
+                    creature.speed = max(0,min(999,digits))
+                }
+                let abilityKeys = ["str","dex","con","int","wis","cha"]
+                let parsedScores = abilityKeys.enumerated().map { idx, key in
+                    (lk[key] as? Int).map { max(1,min(30,$0)) } ?? creature.scores[idx]
+                }
+                creature.scores = parsedScores
+                if let abilities = lk["abilities"] as? String, !abilities.isEmpty { creature.description = abilities }
+                if let rawActions = lk["actions"] as? [[String:Any]], !rawActions.isEmpty {
+                    var mappedAttacks:[CreatureAttack] = []
+                    var mappedTraits:[CharacterFeature] = []
+                    for act in rawActions {
+                        let name = (act["name"] as? String) ?? "Action"
+                        let kind = ((act["kind"] as? String) ?? "Action").lowercased()
+                        let text = (act["text"] as? String) ?? ""
+                        let timing:ActionTiming = kind.contains("reaction") ? .reaction:kind.contains("legendary") ? .legendaryAction:kind.contains("trait") ? .other:.action
+                        if let dmg = act["damage"] as? String, !dmg.isEmpty, (try? Dice.roll(dmg)) != nil {
+                            let atkBonus = max(-100,min(100,(act["attackBonus"] as? Int) ?? 0))
+                            mappedAttacks.append(CreatureAttack(name:name,bonus:atkBonus,damage:dmg,description:text,timing:timing,resolution:act["attackBonus"] == nil ? .damage:.attack))
+                        } else if !name.isEmpty {
+                            mappedTraits.append(CharacterFeature(name:name,text:text,category:.other,source:creature.name,timing:timing == .other ? nil:timing))
+                        }
+                    }
+                    if !mappedAttacks.isEmpty { creature.attacks = mappedAttacks }
+                    if !mappedTraits.isEmpty { creature.traits = mappedTraits }
+                }
+            }
+            var copy = entry
+            var tmpl = copy.template ?? CompendiumTemplate()
+            tmpl.creature = creature
+            copy.template = tmpl
+            return copy
+        }
+    }
 }

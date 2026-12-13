@@ -39,12 +39,15 @@ struct CombatActionRow:View {
             }
             controls.fixedSize(horizontal:true,vertical:false)
         }.padding(.horizontal,10).padding(.vertical,10)
-            .background(hero.concentrationSpellID == action.ref.sourceID ? sky.opacity(0.06):Color.clear)
+            .background(
+                hero.concentrationSpellID == action.ref.sourceID ? sky.opacity(0.06)
+                : (feature.map { hero.isStanceActive($0) } == true ? (feature?.isRageFeature == true ? coral.opacity(0.08) : accent.opacity(0.08)) : Color.clear)
+            )
             .popover(isPresented:$details) {
                 VStack(alignment:.leading,spacing:12) {
                     HStack { Text(action.name).font(.headline);Spacer();Button("Done") { details=false } }
                     ScrollView {
-                        Text(DescriptionMarkdown.attributed(attack?.description ?? feature?.text ?? creatureAttack?.description ?? creatureFeature?.text ?? "No description provided.")).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)
+                        Text(DescriptionMarkdown.attributedWithDiceLinks(attack?.description ?? feature?.text ?? creatureAttack?.description ?? creatureFeature?.text ?? "No description provided.")).tint(sky).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)
                     }
                 }.padding(18).frame(width:380,height:260)
             }
@@ -62,9 +65,30 @@ struct CombatActionRow:View {
                 }
                 damageButton(creatureAttack.damage,ref:SheetActionRef(kind:.creatureDamage,sourceID:creatureAttack.id,creatureID:creature.id),critical:creatureAttack.resolution != .damage)
             } else if let spell {
+                if spell.isSpellAttack {
+                    let caster = hero.spellCaster(for:spell)
+                    RollChoiceButton(explanation:caster.spellAttackExplanation) { mode in
+                        store.rollSpellAttack(hero:hero,spell:spell,mode:mode)
+                    } label: {
+                        Text("Hit "+signed(caster.spellAttack+caster.testPenalty)).font(.system(size:12,weight:.semibold,design:.rounded)).foregroundStyle(sky).padding(.horizontal,9).frame(height:26).background(sky.opacity(0.08),in:RoundedRectangle(cornerRadius:6))
+                    }.accessibilityLabel(spell.name+" spell attack").modifier(PreparedCasting(prepared:spell.prepared))
+                }
                 CastControl(hero:$hero,store:store,spell:spell,compact:true,showsOptionsButton:true)
             } else {
-                if feature?.counter != nil || feature?.resourceCost != nil || creatureFeature != nil {
+                if let feature, feature.isStanceFeature {
+                    let active = hero.isStanceActive(feature)
+                    let tint = feature.isRageFeature ? coral : accent
+                    Button(active ? "End \(feature.stanceDisplayName)" : feature.stanceActionVerb) {
+                        store.toggleStance(feature.id, heroID: hero.id)
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size:12,weight:.semibold))
+                    .foregroundStyle(active ? .white : tint)
+                    .padding(.horizontal,10)
+                    .frame(height:30)
+                    .background(active ? tint : tint.opacity(0.10), in:RoundedRectangle(cornerRadius:6))
+                    .help(active ? "End \(feature.stanceDisplayName)" : hero.actionCostDetails(action.ref))
+                } else if feature?.counter != nil || feature?.resourceCost != nil || creatureFeature != nil {
                     Button("Use") { store.performAction(action.ref,heroID:hero.id) }.buttonStyle(.plain).font(.system(size:12,weight:.semibold)).foregroundStyle(accent).padding(.horizontal,10).frame(height:30).background(accent.opacity(0.08),in:RoundedRectangle(cornerRadius:6)).help(hero.actionCostDetails(action.ref))
                 }
                 if !rolls.isEmpty {

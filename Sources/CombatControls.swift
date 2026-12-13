@@ -51,10 +51,13 @@ struct HealthAmountPopup: View {
     @Binding var hero: Hero
     var adjustment: HealthAdjustment
     @State private var amount = ""
+    @State private var multiplier = DamageMultiplier.normal
     @FocusState private var focused: Bool
     @Environment(\.dismiss) private var dismiss
     var value: Int? { guard let n = Int(amount), (0...(adjustment == .temporary ? 999:9999)).contains(n) else { return nil }; return n }
+    var adjustedDamage: Int? { value.map { Hero.adjustedDamage($0, multiplier: multiplier) } }
     var color: Color { adjustment == .damage ? coral:adjustment == .healing ? leaf:sky }
+    private var hasDefenses: Bool { !hero.resistances.isEmpty || !hero.immunities.isEmpty || !hero.vulnerabilities.isEmpty }
     var body: some View {
         VStack(alignment:.leading,spacing:14) {
             Text(adjustment.rawValue).font(.headline)
@@ -63,14 +66,61 @@ struct HealthAmountPopup: View {
                 Text("HP").foregroundStyle(.secondary)
             }.padding(12).background(color.opacity(0.08)).clipShape(RoundedRectangle(cornerRadius:10))
             HStack(spacing:8) { ForEach([1,5,10,20],id:\.self) { n in Button("+\(n)") { amount = String(min(adjustment == .temporary ? 999:9999,(value ?? 0)+n)) } } }
-            Text(adjustment == .damage ? "Temporary HP absorbs damage first." : adjustment == .healing ? "Healing is capped at your maximum HP." : "Sets temporary HP to this amount; it does not stack.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-            if adjustment == .damage,hero.concentratingSpell != nil { Text("A pending concentration save will appear after damage. Enter damage after resistance or other reductions; temporary HP still counts.").font(.caption2).foregroundStyle(sky).fixedSize(horizontal:false,vertical:true) }
+            if adjustment == .damage {
+                Picker("Damage modifier", selection: $multiplier) {
+                    ForEach(DamageMultiplier.allCases) { m in Text(m.rawValue).tag(m) }
+                }.pickerStyle(.segmented).labelsHidden()
+                if hasDefenses {
+                    ControlFlowLayout(spacing:5) {
+                        ForEach(hero.resistances,id:\.self) { tag in
+                            defenseQuickChip("Resist · \(tag)", tint: sky, target: .resistant)
+                        }
+                        ForEach(hero.immunities,id:\.self) { tag in
+                            defenseQuickChip("Immune · \(tag)", tint: leaf, target: .immune)
+                        }
+                        ForEach(hero.vulnerabilities,id:\.self) { tag in
+                            defenseQuickChip("Vuln · \(tag)", tint: coral, target: .vulnerable)
+                        }
+                    }
+                }
+                if let raw = value, let eff = adjustedDamage, multiplier != .normal {
+                    Text("Applies \(eff) HP (\(multiplier.rawValue) of \(raw))").font(.caption.weight(.medium)).foregroundStyle(color)
+                }
+            }
+            Text(footerNote).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            if adjustment == .damage,hero.concentratingSpell != nil { Text("A pending concentration save will appear after damage. Temporary HP still absorbs damage first.").font(.caption2).foregroundStyle(sky).fixedSize(horizontal:false,vertical:true) }
             HStack { if adjustment == .temporary { Button("Clear") { hero.tempHP = 0; dismiss() } }; Spacer(); Button("Cancel") { dismiss() }; Button(adjustment == .temporary ? "Set HP":"Apply",action:apply).buttonStyle(.borderedProminent).disabled(value == nil) }
-        }.padding(18).frame(width:300).tint(color).onAppear { focused = true }
+        }.padding(18).frame(width:adjustment == .damage ? 330 : 300).tint(color).onAppear { focused = true }
+    }
+    private var footerNote: String {
+        switch adjustment {
+        case .damage:
+            if let ws = hero.wildShape, ws.keepsCharacterHP != true {
+                return "Hits Temporary HP first, then \(ws.name) Form HP; overflow damages character HP."
+            }
+            return "Temporary HP absorbs damage first."
+        case .healing:
+            return "Healing is capped at your maximum HP."
+        case .temporary:
+            return "Sets temporary HP to this amount; it does not stack."
+        }
+    }
+    private func defenseQuickChip(_ label:String, tint:Color, target:DamageMultiplier) -> some View {
+        Button {
+            multiplier = multiplier == target ? .normal : target
+        } label: {
+            Text(label).font(.system(size:10,weight:.medium)).padding(.horizontal,7).padding(.vertical,3)
+                .background((multiplier == target ? tint : ink).opacity(multiplier == target ? 0.18 : 0.06), in:Capsule())
+                .foregroundStyle(multiplier == target ? tint : .secondary)
+        }.buttonStyle(.plain)
     }
     func apply() {
         guard let value else { return }
-        switch adjustment { case .damage: hero.damage(value); case .healing: hero.hp = min(hero.maximumHP,hero.hp+value); case .temporary: hero.tempHP = value }
+        switch adjustment {
+        case .damage: hero.damage(Hero.adjustedDamage(value, multiplier: multiplier))
+        case .healing: hero.hp = min(hero.maximumHP,hero.hp+value)
+        case .temporary: hero.tempHP = value
+        }
         dismiss()
     }
 }
@@ -107,11 +157,13 @@ struct RestEditor: View {
     @Binding var hero: Hero
     @ObservedObject var store: Store
     @State private var selected = CounterReset.shortRest
+    @State private var hitDieResult = ""
     @Environment(\.dismiss) private var dismiss
     init(hero:Binding<Hero>,store:Store,initialRest:CounterReset = .shortRest) {
         _hero = hero;self.store = store;_selected = State(initialValue:initialRest)
     }
     var preview:RestPreview { RestPreview(hero:hero,event:selected) }
+    private var availableHitDice:Int { max(0,hero.level - hero.hitDiceUsed) }
     var body: some View {
         VStack(alignment:.leading,spacing:16) {
             HStack { Text("Rest & recovery").font(.title3.bold()); Spacer(); Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction) }
@@ -130,6 +182,23 @@ struct RestEditor: View {
                     if row.id != preview.rows.last?.id { Divider().opacity(0.5) }
                 }
             }.font(.system(size:12)).padding(14).background(surface,in:RoundedRectangle(cornerRadius:9))
+            if selected == .shortRest {
+                HStack(spacing:10) {
+                    VStack(alignment:.leading,spacing:2) {
+                        Text("Spend Hit Die (d\(hero.hitDie)\(signed(hero.modifier(2))))").font(.system(size:12,weight:.medium))
+                        Text("\(availableHitDice) / \(hero.level) left\(hitDieResult.isEmpty ? "" : " · \(hitDieResult)")").font(.caption2).foregroundStyle(hitDieResult.isEmpty ? AnyShapeStyle(.secondary) : AnyShapeStyle(leaf))
+                    }
+                    Spacer()
+                    Button("Roll 1d\(hero.hitDie)") {
+                        let poolID = hero.hitDicePools?.first(where:{ $0.used < $0.total })?.id
+                        let before = hero.hp
+                        if let roll = try? hero.spendHitDice(poolID,count:1) {
+                            store.record(roll)
+                            hitDieResult = "Healed \(hero.hp - before) HP (\(roll.total))"
+                        }
+                    }.buttonStyle(.bordered).disabled(availableHitDice == 0 || hero.hp >= hero.maximumHP)
+                }.padding(12).background(surface,in:RoundedRectangle(cornerRadius:9))
+            }
             if !preview.resources.isEmpty {
                 HStack(alignment:.top,spacing:8) {
                     Text("Refills").foregroundStyle(.secondary)

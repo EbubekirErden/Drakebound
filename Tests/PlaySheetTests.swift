@@ -44,7 +44,15 @@ import Foundation
         assert(hero.skillExplanation("Arcana",ability:3).contains("Guidance: 1d4 on the roll"))
         assert(hero.skillExplanation("Arcana",ability:3).contains("Total modifier: "+signed(hero.skillBonus("Arcana",3))))
         hero.bonuses!.append(Bonus(name:"Arcane focus",target:"spellAttack",amount:1,dice:"1d4"))
-        assert(hero.spellAttackExplanation.contains("Arcane focus: +1 · 1d4 on the roll") && hero.spellAttackExplanation.contains("Total modifier: "+signed(hero.spellAttack)))
+        assert(hero.spellAttackExplanation.contains("Arcane focus: +1 · 1d4 on the roll") && hero.spellAttackExplanation.contains("Total modifier: "+signed(hero.spellAttack)) && hero.spellAttackExplanation.contains("Click to roll"))
+        assert(starterSpells.first { $0.name == "Fire bolt" }?.isSpellAttack == true && starterSpells.first { $0.name == "Mage hand" }?.isSpellAttack == false)
+        let spellAttackRoll = try hero.performSpellAttack(spell:starterSpells.first { $0.name == "Fire bolt" },manual:.advantage)
+        assert(spellAttackRoll.label == "Fire bolt · spell attack" && spellAttackRoll.expression == "1d20+8+1d4" && spellAttackRoll.detail?.hasPrefix("ADV") == true)
+        var clericSpell = Spell(name:"Guiding bolt",level:1,text:"Make a ranged spell attack.",castingAbility:4)
+        let wisdomSpellAttack = try hero.performSpellAttack(spell:clericSpell)
+        assert(wisdomSpellAttack.label == "Guiding bolt · spell attack" && wisdomSpellAttack.expression == "1d20+5+1d4")
+        clericSpell.text = "A flash of light."; clericSpell.rolls = [NamedRoll(name:"Attack",expression:"1d20+{attack}",kind:.attack)]
+        assert(clericSpell.isSpellAttack)
         let damageAttack = Attack(name:"Test blade",ability:1,addDamageModifier:true,damage:"1d6")
         assert(hero.damageExplanation(damageAttack).contains("Roll: "+hero.expression(damageAttack.damage,bonus:hero.damageBonus(damageAttack),targets:hero.attackTargets(damageAttack,damage:true))))
         hero.rulesEdition = "2024"; hero.exhaustionLevel = 1

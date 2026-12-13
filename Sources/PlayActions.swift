@@ -36,8 +36,24 @@ enum PlayError:LocalizedError {
 }
 extension Spell {
     var requiresConcentration:Bool { concentration ?? (duration.localizedCaseInsensitiveContains("concentration") || duration.lowercased().hasPrefix("c,")) }
+    var isSpellAttack:Bool {
+        text.localizedCaseInsensitiveContains("spell attack") ||
+        (rolls ?? []).contains { $0.kind == .attack || $0.name.localizedCaseInsensitiveContains("attack") }
+    }
 }
 extension Hero {
+    func spellCaster(for spell:Spell? = nil,ability:Int? = nil) -> Hero {
+        var copy = self
+        if let chosen = ability ?? spell?.castingAbility, abilities.indices.contains(chosen) {
+            copy.castingAbility = chosen
+        }
+        return copy
+    }
+    func performSpellAttack(spell:Spell? = nil,ability:Int? = nil,manual:RollMode = .normal) throws -> RollResult {
+        let caster = spellCaster(for:spell,ability:ability)
+        let label = spell.map { "\($0.name) · spell attack" } ?? "\(abilities[caster.castingAbility]) spell attack"
+        return try caster.performD20(caster.expression("1d20",bonus:caster.spellAttack,targets:["attack","spellAttack"]),label:label,kind:.attack,ability:caster.castingAbility,manual:manual)
+    }
     mutating func reconcileConcentration() { if isIncapacitated || hp == 0 || concentratingSpell == nil { endConcentration() } else { pendingConcentrationSaves = concentrationSaves.isEmpty ? nil:concentrationSaves } }
     var concentratingSpell:Spell? { spells.first { $0.id == concentrationSpellID } }
     var resourceChoices:[ResourceChoice] {
@@ -77,8 +93,11 @@ extension Hero {
         var result = readyAttacks.map { SheetAction(ref:SheetActionRef(kind:.attack,sourceID:$0.id),name:$0.name,subtitle:$0.isSpell == true ? "Spell attack":"Weapon attack") }
         result += spells.filter { $0.prepared || $0.level == 0 }.map { SheetAction(ref:SheetActionRef(kind:.spell,sourceID:$0.id),name:$0.name,subtitle:($0.level == 0 ? "Cantrip":"Level \($0.level) spell")+($0.time.isEmpty ? "":" · "+$0.time)) }
         for item in items where item.quantity > 0 && !(item.rolls ?? []).isEmpty { result.append(SheetAction(ref:SheetActionRef(kind:.itemRoll,sourceID:item.id),name:item.name,subtitle:"Item · \(item.quantity) carried")) }
-        for feature in featureEntries ?? [] where feature.counter != nil || feature.resourceCost != nil || !(feature.rolls ?? []).isEmpty {
-            result.append(SheetAction(ref:SheetActionRef(kind:.featureUse,sourceID:feature.id),name:feature.name,subtitle:feature.counter.map { "Feature · \($0.current)/\($0.maximum) uses" } ?? "Feature"))
+        for feature in featureEntries ?? [] where feature.counter != nil || feature.resourceCost != nil || !(feature.rolls ?? []).isEmpty || feature.isStanceFeature {
+            let sub = isStanceActive(feature)
+                ? "Active · " + (feature.counter.map { "\($0.current)/\($0.maximum) uses" } ?? "Stance")
+                : (feature.counter.map { "Feature · \($0.current)/\($0.maximum) uses" } ?? (feature.isStanceFeature ? "Stance" : "Feature"))
+            result.append(SheetAction(ref:SheetActionRef(kind:.featureUse,sourceID:feature.id),name:feature.name,subtitle:sub))
         }
         result += creatureActions
         return result
@@ -122,11 +141,17 @@ extension Hero {
             else { result = try performD20(expression("1d20",bonus:attackBonus(a),targets:attackTargets(a)),label:a.name+" · attack",kind:.attack,ability:a.ability,manual:manual) }
         } else if ref.kind == .featureUse {
             guard canAct else { throw ActionError.cannotAct }
-            guard let f = featureEntries?.first(where:{ $0.id == ref.sourceID }),f.counter != nil || f.resourceCost != nil else { throw PlayError.missingAction }
+            guard let f = featureEntries?.first(where:{ $0.id == ref.sourceID }),f.counter != nil || f.resourceCost != nil || f.isStanceFeature else { throw PlayError.missingAction }
             var costs = [f.resourceCost].compactMap { $0 }
             if f.counter != nil { costs.append(ResourceCost(resource:ResourceRef(kind:.feature,id:f.id))) }
-            try checkResources(costs); spendResources(costs)
-            result = RollResult(label:f.name,expression:"Feature used · "+costs.map { resourceSummary($0) }.joined(separator:" · "),dice:[],total:0,event:true)
+            if !costs.isEmpty { try checkResources(costs); spendResources(costs) }
+            if let stance = builtStanceEffect(for: f) {
+                activateEffect(stance)
+                let costText = costs.isEmpty ? "" : " · " + costs.map { resourceSummary($0) }.joined(separator:" · ")
+                result = RollResult(label:stance.name,expression:"Entered \(stance.name) · \(stance.summary)\(costText)",dice:[],total:0,event:true)
+            } else {
+                result = RollResult(label:f.name,expression:"Feature used · "+costs.map { resourceSummary($0) }.joined(separator:" · "),dice:[],total:0,event:true)
+            }
         } else {
             guard let (roll,source,spell) = namedAction(ref) else { throw PlayError.missingAction }
             if ref.kind == .itemRoll,let item = items.first(where:{ $0.id == ref.sourceID }),item.quantity <= 0 { throw PlayError.stowed }

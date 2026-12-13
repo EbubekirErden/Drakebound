@@ -21,6 +21,14 @@ import Foundation
         assert(CompendiumImport.merged(result.entries,[variant]).count == 6)
         let encoded = try JSONEncoder().encode(result.entries)
         let decoded = try JSONDecoder().decode([CompendiumEntry].self,from:encoded); assert(decoded == result.entries)
+        let lkID = UUID()
+        let lkJSON = """
+        [{"id":"\(lkID.uuidString)","name":"Lantern Beast","category":"Creatures","custom":true,"fields":[{"name":"name","text":"Lantern Beast","attributes":{},"children":[]},{"name":"hp","text":"42","attributes":{},"children":[]},{"name":"ac","text":"15","attributes":{},"children":[]}],"lanternkeepImage":"AQID","lanternkeepCreature":{"id":"\(lkID.uuidString)","name":"Lantern Beast","hp":42,"ac":15,"cr":2,"type":"monstrosity","speed":"40 ft","dex":16,"abilities":"Glows in the dark.","actions":[{"kind":"Action","name":"Bite","text":"Sharp teeth","attackBonus":5,"damage":"2d6+3"}]}}]
+        """
+        let rawLK = try JSONDecoder().decode([CompendiumEntry].self,from:Data(lkJSON.utf8))
+        let hydrated = CompendiumImport.hydrateLanternkeepMetadata(rawLK,from:Data(lkJSON.utf8))
+        let lkCreature = hydrated[0].creature()
+        assert(lkCreature.maximumHP == 42 && lkCreature.ac == 15 && lkCreature.speed == 40 && lkCreature.scores[1] == 16 && lkCreature.image == Data([1,2,3]) && lkCreature.attacks.first?.damage == "2d6+3")
         let evil = "<!DOCTYPE compendium [<!ENTITY x SYSTEM 'file:///tmp/private'>]><compendium><item><name>&x;</name></item></compendium>"
         do { _ = try CompendiumImport.read(Data(evil.utf8)); fatalError("Accepted entity declaration") } catch { }
         if CommandLine.arguments.count > 1 {
