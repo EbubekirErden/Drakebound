@@ -46,6 +46,9 @@ struct UXProbe:NSViewRepresentable {
         store.heroes.append(second);store.selected = second.id
         precondition(store.tabIsVisible("Spells"),"Tab visibility must be per character")
         store.selected = original.id;store.loadActivity()
+        precondition(store.canGoBack)
+        store.goBack(); precondition(store.selected == second.id && store.canGoForward)
+        store.goForward(); precondition(store.selected == original.id)
         store.heroes[0].hp -= 3;store.captureActivity()
         precondition(store.notice?.activityID != nil && store.canUndoNotice)
         store.undoNotice();precondition(store.heroes[0].hp == original.hp && store.notice == nil)
@@ -61,7 +64,15 @@ struct UXProbe:NSViewRepresentable {
         let imported = try! JSONEncoder().encode(Archive(heroes:[second],library:[]))
         try! store.importBackupData(imported,fileExtension:"json")
         precondition(store.error == nil && store.notice?.title == "Imported 1 character(s)")
-        store.notice = nil;store.selected = original.id
+        var updatedSecond = second; updatedSecond.hp = max(1,second.hp - 1)
+        let roundTripCount = store.heroes.count
+        try! store.importBackupData(try! JSONEncoder().encode(Archive(heroes:[updatedSecond],library:[])),fileExtension:"json",conflictPolicy:.update)
+        precondition(store.heroes.count == roundTripCount && store.heroes.first(where:{ $0.id == second.id })?.hp == updatedSecond.hp,"Update policy must update matching hero in place")
+        let entryArrayData = try! JSONEncoder().encode([TemplateFactory.item(Item(name:"Lanternkeep Relic"))])
+        let compBefore = store.compendium.count
+        try! store.importBackupData(entryArrayData,fileExtension:"json")
+        precondition(store.compendium.count == compBefore + 1 && store.compendium.contains { $0.name == "Lanternkeep Relic" },"Bare [CompendiumEntry] JSON array must import cleanly")
+        store.notice = nil;store.selected = original.id;store.showCompendium = false
         store.heroes[0] = original;store.loadActivity();store.captureActivity()
         store.heroes[0] = preview.after
         store.record(RollResult(label:"Long rest",expression:"Recovery completed",dice:[],total:0,event:true))

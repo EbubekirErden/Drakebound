@@ -4,6 +4,12 @@ import UniformTypeIdentifiers
 
 /// Central app state: characters, library, compendium, rolls, and view presentation state.
 /// Saving, importing, and backups live in `StorePersistence.swift`.
+struct DrakeNavState: Equatable {
+    var selected: UUID?
+    var activeTab: String
+    var showCompendium: Bool
+}
+
 @MainActor final class Store: ObservableObject {
     @Published var activity = ActivityLedger()
     @Published var showActivity = false
@@ -13,7 +19,11 @@ import UniformTypeIdentifiers
     @Published var characterArchiveReadFailed = false
     @Published var heroes: [Hero] = []
     @Published var library = starterSpells
-    @Published var selected: UUID?
+    @Published var selected: UUID? { didSet { if navReady,!restoringNav,oldValue != selected { pushNav(from:DrakeNavState(selected:oldValue,activeTab:activeTab,showCompendium:showCompendium)) } } }
+    @Published private(set) var backStack:[DrakeNavState] = []
+    @Published private(set) var forwardStack:[DrakeNavState] = []
+    private var navReady = false
+    private var restoringNav = false
     @Published var rolls: [RollResult] = []
     @Published var animatedRoll: RollResult?
     @Published var rollMode = RollMode.normal
@@ -28,13 +38,16 @@ import UniformTypeIdentifiers
     @Published var compendium:[CompendiumEntry] = []
     @Published var compendiumRevision = 0
     @Published var showPDFExport = false
+    @Published var pendingJSONImport:PendingJSONImport?
+    @Published var pendingLootImport:PendingLootImport?
+    @Published var showSnapshots = false
     @Published var compendiumAdd:CompendiumAddRequest?
     var quickNoteDrafts:[UUID:QuickNoteDraft] = [:]
     @Published var quickNoteHeroID:UUID?
     @Published var quickNoteOpen = false
     @Published var showHelp = false
-    @Published var showCompendium = false
-    @Published var activeTab = "Sheet"
+    @Published var showCompendium = false { didSet { if navReady,!restoringNav,oldValue != showCompendium { pushNav(from:DrakeNavState(selected:selected,activeTab:activeTab,showCompendium:oldValue)) } } }
+    @Published var activeTab = "Sheet" { didSet { if navReady,!restoringNav,oldValue != activeTab { pushNav(from:DrakeNavState(selected:selected,activeTab:oldValue,showCompendium:showCompendium)) } } }
     @Published var commandRequest:UICommandRequest?
     var consumedCommandID:UUID?
     @Published var openEditorSheets = 0
@@ -74,6 +87,44 @@ import UniformTypeIdentifiers
         for i in heroes.indices { heroes[i].synchronizeWeaponAttacks(compendium:compendium) }
         selected = heroes.first?.id
         loadActivity()
+        navReady = true
+    }
+    var currentNav: DrakeNavState { DrakeNavState(selected:selected,activeTab:activeTab,showCompendium:showCompendium) }
+    var canGoBack: Bool { !backStack.isEmpty }
+    var canGoForward: Bool { !forwardStack.isEmpty }
+    private func pushNav(from previous:DrakeNavState) {
+        guard previous != currentNav else { return }
+        if backStack.last != previous {
+            backStack.append(previous)
+            if backStack.count > 50 { backStack.removeFirst(backStack.count - 50) }
+        }
+        forwardStack.removeAll()
+    }
+    func performNavigation(_ change: () -> Void) {
+        let previous = currentNav
+        restoringNav = true
+        change()
+        restoringNav = false
+        pushNav(from:previous)
+    }
+    func goBack() {
+        guard let target = backStack.popLast() else { return }
+        forwardStack.append(currentNav)
+        applyNav(target)
+    }
+    func goForward() {
+        guard let target = forwardStack.popLast() else { return }
+        backStack.append(currentNav)
+        applyNav(target)
+    }
+    private func applyNav(_ target:DrakeNavState) {
+        restoringNav = true
+        defer { restoringNav = false }
+        if let targetID = target.selected, heroes.contains(where:{ $0.id == targetID }) {
+            selected = targetID
+        }
+        showCompendium = target.showCompendium
+        activeTab = target.activeTab
     }
     func roll(_ expression: String, _ label: String, mode:RollMode? = nil) {
         do { record(try Dice.d20(expression,label:label,mode:mode ?? rollMode)) }
@@ -81,6 +132,9 @@ import UniformTypeIdentifiers
     }
     func rollTyped(_ expression:String,_ label:String,hero:Hero,kind:D20Kind,ability:Int? = nil,mode:RollMode? = nil) {
         do { record(try hero.performD20(expression,label:label,kind:kind,ability:ability,manual:mode ?? rollMode)) } catch { self.error = error.localizedDescription }
+    }
+    func rollSpellAttack(hero:Hero,spell:Spell? = nil,ability:Int? = nil,mode:RollMode? = nil) {
+        do { record(try hero.performSpellAttack(spell:spell,ability:ability,manual:mode ?? rollMode)) } catch { self.error = error.localizedDescription }
     }
     func record(_ result: RollResult) {
         if let selected { activityContext = ActivityContext(heroID:selected,title:result.label) }

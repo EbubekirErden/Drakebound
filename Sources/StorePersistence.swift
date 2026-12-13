@@ -2,6 +2,30 @@ import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
 
+enum JSONImportConflictPolicy:String,CaseIterable {
+    case update = "Update matching characters"
+    case duplicate = "Keep as copies"
+    case skip = "Skip matching characters"
+}
+struct PendingJSONImport:Identifiable {
+    let id = UUID()
+    let data:Data
+    let matchingNames:[String]
+}
+struct PendingLootImport:Identifiable {
+    let id = UUID()
+    let entries:[CompendiumEntry]
+}
+struct SnapshotFile:Identifiable,Equatable {
+    var id:URL { url }
+    let url:URL
+    let name:String
+    let date:Date
+    let kind:String
+    let heroCount:Int
+    let heroNames:[String]
+}
+
 /// Saving, loading companions, imports, and backups for `Store`. Writes are ordered through `ArchiveWriter`.
 extension Store {
     func scheduleSave() {
@@ -61,21 +85,31 @@ extension Store {
         }
     }
     func exportBackup() {
-        let panel = NSSavePanel(); panel.allowedContentTypes = [.json]; panel.nameFieldStringValue = "Drakebound-all-characters-and-references.json"
+        UserDefaults.standard.set(true,forKey:"NSNavPanelExpandedStateForSaveMode")
+        let panel = NSSavePanel(); panel.allowedContentTypes = [.json]; panel.canCreateDirectories = true; panel.isExtensionHidden = false
+        panel.nameFieldStringValue = "Drakebound-all-characters-and-references.json"
         panel.title="Back up all characters & references"
         panel.message="Includes every character and their images, shared spells and compendium references. Activity history and interface preferences are not included."
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do { let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted]; try encoder.encode(Archive(heroes:heroes,library:library,compendium:compendium)).write(to:url,options:.atomic) }
+        do {
+            let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted]
+            try encoder.encode(Archive(heroes:heroes,library:library,compendium:compendium)).write(to:url,options:.atomic)
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        }
         catch { self.error = error.localizedDescription }
     }
     func exportCharacter(_ id:UUID) {
         guard let hero=heroes.first(where:{ $0.id == id }) else { return }
         let name=hero.name.components(separatedBy:CharacterSet(charactersIn:"/:\n\r")).joined(separator:"-")
-        let panel=NSSavePanel();panel.allowedContentTypes=[.json];panel.nameFieldStringValue=name+"-character.json"
+        UserDefaults.standard.set(true,forKey:"NSNavPanelExpandedStateForSaveMode")
+        let panel=NSSavePanel();panel.allowedContentTypes=[.json];panel.canCreateDirectories=true;panel.isExtensionHidden=false;panel.nameFieldStringValue=name+"-character.json"
         panel.title="Export \(hero.name)"
         panel.message="This character only, including images, spells, equipment, features, companions and journal. Shared reference libraries are excluded."
         guard panel.runModal() == .OK,let url=panel.url else { return }
-        do { try CharacterExport.data(for:hero).write(to:url,options:.atomic) }
+        do {
+            try CharacterExport.data(for:hero).write(to:url,options:.atomic)
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        }
         catch { self.error="Character export failed.\n"+error.localizedDescription }
     }
     func importBackup() {
@@ -83,10 +117,21 @@ extension Store {
         let panel = NSOpenPanel(); panel.allowedContentTypes = [.json,.xml]; panel.canChooseDirectories = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
-            try importBackupData(Data(contentsOf:url),fileExtension:url.pathExtension)
-        } catch { self.error = "Import failed. Choose a Drakebound JSON backup, Fight Club character XML, or compendium XML.\n\(error.localizedDescription)" }
+            let data = try Data(contentsOf:url)
+            if url.pathExtension.lowercased() != "xml",
+               let archive = try? JSONDecoder().decode(Archive.self,from:data),
+               (try? validate(archive)) != nil {
+                let existingIDs = Set(heroes.map(\.id))
+                let matches = archive.heroes.filter { existingIDs.contains($0.id) }.map(\.name)
+                if !matches.isEmpty {
+                    pendingJSONImport = PendingJSONImport(data:data,matchingNames:matches)
+                    return
+                }
+            }
+            try importBackupData(data,fileExtension:url.pathExtension,promptLootToHero:true)
+        } catch { self.error = "Import failed. Choose a Drakebound JSON backup, Lanternkeep exchange JSON, compendium JSON, Fight Club character XML, or compendium XML.\n\(error.localizedDescription)" }
     }
-    func importBackupData(_ data:Data,fileExtension:String) throws {
+    func importBackupData(_ data:Data,fileExtension:String,conflictPolicy:JSONImportConflictPolicy = .duplicate,promptLootToHero:Bool = false) throws {
         guard !characterArchiveReadFailed else { throw CocoaError(.fileReadCorruptFile) }
         if fileExtension.lowercased() == "xml" {
             if String(data:data.prefix(4096),encoding:.utf8)?.contains("<compendium") == true { importCompendium(data); return }
@@ -114,12 +159,128 @@ extension Store {
                 save(); notify("Imported \(added) spells",detail:"Custom roll formulas are included.")
             }
         } else {
-            let archive = try JSONDecoder().decode(Archive.self,from:data); try validate(archive)
-            for var hero in archive.heroes { hero.id = UUID(); hero.migrateContent(); heroes.append(hero) }
-            for var spell in archive.library where !library.contains(where:{ $0.name == spell.name }) { spell.id = UUID(); library.append(spell) }
-            if let entries = archive.compendium { compendium = CompendiumImport.merged(compendium,entries); let ids = Set(library.map(\.id)); for entry in compendium where !ids.contains(entry.id) { if let spell = entry.spell() { library.append(spell) } }; try saveCompendium() }
-            selected = heroes.last?.id; save()
-            notify("Imported \(archive.heroes.count) character(s)",detail:"Characters and references were added to your existing library.",heroID:selected)
+            if let archive = try? JSONDecoder().decode(Archive.self,from:data) {
+                try validate(archive)
+                var added = 0, updated = 0, skipped = 0
+                var lastHeroID:UUID?
+                for var hero in archive.heroes {
+                    hero.migrateContent()
+                    if let existingIndex = heroes.firstIndex(where:{ $0.id == hero.id }) {
+                        switch conflictPolicy {
+                        case .update:
+                            heroes[existingIndex] = hero
+                            lastHeroID = hero.id
+                            updated += 1
+                        case .duplicate:
+                            hero.id = UUID()
+                            heroes.append(hero)
+                            lastHeroID = hero.id
+                            added += 1
+                        case .skip:
+                            skipped += 1
+                        }
+                    } else {
+                        heroes.append(hero)
+                        lastHeroID = hero.id
+                        added += 1
+                    }
+                }
+                for var spell in archive.library where !library.contains(where:{ $0.name == spell.name }) { spell.id = UUID(); library.append(spell) }
+                if let rawEntries = archive.compendium {
+                    let entries = CompendiumImport.hydrateLanternkeepMetadata(rawEntries,from:data)
+                    compendium = CompendiumImport.merged(compendium,entries)
+                    let ids = Set(library.map(\.id))
+                    for entry in compendium where !ids.contains(entry.id) { if let spell = entry.spell() { library.append(spell) } }
+                    try saveCompendium()
+                }
+                if let lastHeroID { selected = lastHeroID }
+                save()
+                let totalProcessed = added + updated
+                if totalProcessed == 0 && archive.compendium != nil {
+                    notify("Imported references",detail:"\(skipped > 0 ? "\(skipped) matching character(s) skipped. ":"")References were merged into your compendium.")
+                } else {
+                    var summaryParts:[String] = []
+                    if added > 0 { summaryParts.append("\(added) added") }
+                    if updated > 0 { summaryParts.append("\(updated) updated") }
+                    if skipped > 0 { summaryParts.append("\(skipped) skipped") }
+                    let detailText = summaryParts.isEmpty ? "Characters and references were added to your existing library." : summaryParts.joined(separator:" · ") + ". References were merged into your library."
+                    notify("Imported \(totalProcessed) character(s)",detail:detailText,heroID:selected)
+                }
+                return
+            }
+            let rawEntries = try JSONDecoder().decode([CompendiumEntry].self,from:data)
+            guard !rawEntries.isEmpty, rawEntries.allSatisfy({ !$0.name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty }) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            let entries = CompendiumImport.hydrateLanternkeepMetadata(rawEntries,from:data)
+            let before = compendium.count
+            compendium = CompendiumImport.merged(compendium,entries)
+            let existingIDs = Set(library.map(\.id))
+            for entry in compendium where entry.category == .spell && !existingIDs.contains(entry.id) {
+                if let spell = entry.spell() { library.append(spell) }
+            }
+            try saveCompendium(); save(); showCompendium = true
+            let lootEntries = entries.filter { $0.category == .item }
+            if promptLootToHero && !lootEntries.isEmpty && !heroes.isEmpty {
+                pendingLootImport = PendingLootImport(entries:lootEntries)
+            }
+            notify("Imported \(compendium.count - before) compendium entries",detail:"\(entries.count) JSON entries processed. Exact duplicates are kept once; distinct versions with the same name are retained.")
         }
+    }
+    func addLootItems(_ entries:[CompendiumEntry],toHero heroID:UUID) {
+        guard let i = heroes.firstIndex(where:{ $0.id == heroID }) else { return }
+        for entry in entries where entry.category == .item {
+            let item = entry.item()
+            if let existing = heroes[i].items.firstIndex(where:{ $0.name.caseInsensitiveCompare(item.name) == .orderedSame && $0.kind == item.kind }) {
+                heroes[i].items[existing].quantity = min(9999,heroes[i].items[existing].quantity + max(1,item.quantity))
+            } else {
+                heroes[i].items.append(item)
+            }
+        }
+        heroes[i].synchronizeWeaponAttacks(compendium:compendium)
+        save()
+        notify("Added \(entries.count) item(s) to \(heroes[i].name)",heroID:heroID)
+    }
+    func availableSnapshots() -> [SnapshotFile] {
+        let dir = file.deletingLastPathComponent()
+        guard let urls = try? FileManager.default.contentsOfDirectory(at:dir,includingPropertiesForKeys:[.contentModificationDateKey],options:[.skipsHiddenFiles]) else { return [] }
+        let decoder = JSONDecoder()
+        return urls.compactMap { url -> SnapshotFile? in
+            let name = url.lastPathComponent
+            guard url.pathExtension.lowercased() == "json", name.hasPrefix("before-") || name.hasPrefix("snapshot-") else { return nil }
+            guard let data = try? Data(contentsOf:url), let archive = try? decoder.decode(Archive.self,from:data), (try? validate(archive)) != nil else { return nil }
+            let date = (try? url.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            let kind = name.hasPrefix("before-level-up") ? "Before Level Up" : name.hasPrefix("before-import") ? "Before Import" : name.hasPrefix("before-restore") ? "Before Restore" : "Manual Snapshot"
+            return SnapshotFile(url:url,name:name,date:date,kind:kind,heroCount:archive.heroes.count,heroNames:archive.heroes.map(\.name))
+        }.sorted { $0.date > $1.date }
+    }
+    @discardableResult
+    func createManualSnapshot(label:String = "snapshot") throws -> SnapshotFile {
+        guard !characterArchiveReadFailed else { throw CocoaError(.fileReadCorruptFile) }
+        save(); flushPendingWrites()
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withFullDate,.withTime,.withDashSeparatorInDate]
+        let stamp = formatter.string(from:Date()).replacingOccurrences(of:":",with:"-")
+        let target = file.deletingLastPathComponent().appendingPathComponent("\(label)-\(stamp)-\(UUID().uuidString.prefix(6)).json")
+        let archive = Archive(heroes:heroes,library:bundledSRD.userSpells(library))
+        try validate(archive)
+        try JSONEncoder().encode(archive).write(to:target,options:.atomic)
+        return SnapshotFile(url:target,name:target.lastPathComponent,date:Date(),kind:label.hasPrefix("before-restore") ? "Before Restore":"Manual Snapshot",heroCount:archive.heroes.count,heroNames:archive.heroes.map(\.name))
+    }
+    func restoreSnapshot(_ snapshot:SnapshotFile) throws {
+        guard !characterArchiveReadFailed else { throw CocoaError(.fileReadCorruptFile) }
+        let data = try Data(contentsOf:snapshot.url)
+        let archive = try JSONDecoder().decode(Archive.self,from:data)
+        try validate(archive)
+        _ = try? createManualSnapshot(label:"before-restore")
+        heroes = archive.heroes.map { var h = $0; h.migrateContent(); h.reconcileConcentration(); return h }
+        for var spell in archive.library where !library.contains(where:{ $0.id == spell.id || $0.name.caseInsensitiveCompare(spell.name) == .orderedSame }) {
+            spell.id = UUID()
+            library.append(spell)
+        }
+        selected = heroes.first?.id
+        for i in heroes.indices { heroes[i].synchronizeWeaponAttacks(compendium:compendium) }
+        save()
+        notify("Restored snapshot",detail:"\(archive.heroes.count) character(s) loaded from \(snapshot.kind). A safety backup of your previous state was saved automatically.",heroID:selected)
     }
 }

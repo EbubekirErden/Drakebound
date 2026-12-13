@@ -9,9 +9,11 @@ extension Store {
     var characterCommandsAvailable:Bool { menusAvailable && heroes.contains { $0.id == selected } }
     func navigate(to tab:String) {
         guard canPerformMenuAction else { return }
-        searchNavigation=nil
-        spellDetail = nil; itemDetail = nil; showCompendium = tab == "Compendium"
-        if !showCompendium { activeTab = tab == "Actions" ? "Combat":tab }
+        performNavigation {
+            searchNavigation=nil
+            spellDetail = nil; itemDetail = nil; showCompendium = tab == "Compendium"
+            if !showCompendium { activeTab = tab == "Actions" ? "Combat":tab }
+        }
     }
     func consume(_ request:UICommandRequest) -> Bool {
         guard consumedCommandID != request.id,selected == request.heroID else { return false }
@@ -28,6 +30,7 @@ extension Store {
 struct DrakeboundCommands:Commands {
     @ObservedObject var store:Store
     @AppStorage("appAppearance") private var appearance = "dark"
+    @Environment(\.openWindow) private var openWindow
     var body:some Commands {
         CommandGroup(replacing:.appInfo) { Button("About Drakebound") { AppBrand.showAbout() } }
         CommandGroup(after:.appInfo) {
@@ -41,6 +44,7 @@ struct DrakeboundCommands:Commands {
         CommandGroup(after:.newItem) {
             Button("Import Backup or Fight Club XML…") { if store.canPerformMenuAction { store.importBackup() } }.keyboardShortcut("i",modifiers:[.command,.shift]).disabled(!store.menusAvailable)
             Button("Back Up All Characters & References…") { if store.canPerformMenuAction { store.exportBackup() } }.keyboardShortcut("e",modifiers:[.command,.shift]).disabled(!store.menusAvailable)
+            Button("Snapshot History & Restore…") { if store.canPerformMenuAction { store.showSnapshots = true } }.disabled(!store.menusAvailable)
         }
         CommandGroup(after:.importExport) {
             Button("Export Character PDF…") { if store.canPerformMenuAction { store.showPDFExport = true } }.keyboardShortcut("p",modifiers:[.command,.shift]).disabled(!store.characterCommandsAvailable)
@@ -66,6 +70,9 @@ struct DrakeboundCommands:Commands {
             Button("Rest & Recovery…") { store.request(.rest) }.keyboardShortcut("r",modifiers:[.command,.shift]).disabled(!store.characterCommandsAvailable)
         }
         CommandMenu("Navigate") {
+            Button("Back") { if store.canPerformMenuAction { store.goBack() } }.keyboardShortcut("[",modifiers:.command).disabled(!store.menusAvailable || !store.canGoBack)
+            Button("Forward") { if store.canPerformMenuAction { store.goForward() } }.keyboardShortcut("]",modifiers:.command).disabled(!store.menusAvailable || !store.canGoForward)
+            Divider()
             Button("Sheet") { store.navigate(to:"Sheet") }.keyboardShortcut("1").disabled(!store.menusAvailable)
             Button("Combat") { store.navigate(to:"Combat") }.keyboardShortcut("2").disabled(!store.menusAvailable)
             Button("Equipment") { store.navigate(to:"Equipment") }.keyboardShortcut("3").disabled(!store.menusAvailable)
@@ -73,6 +80,8 @@ struct DrakeboundCommands:Commands {
             Button("Journal") { store.navigate(to:"Journal") }.keyboardShortcut("5").disabled(!store.menusAvailable)
             Button("Creatures") { store.navigate(to:"Creatures") }.keyboardShortcut("6").disabled(!store.menusAvailable)
             Button("Compendium") { store.navigate(to:"Compendium") }.keyboardShortcut("7").disabled(!store.menusAvailable)
+            Divider()
+            Button("Compact Play Strip") { openWindow(id:"play-strip") }.keyboardShortcut("p",modifiers:[.command,.option]).disabled(!store.menusAvailable)
             Divider()
             Button("Search Everywhere…") { store.beginGlobalSearch() }.keyboardShortcut("k").disabled(!store.menusAvailable || store.importingCompendium)
             Button("Find…") { store.request(.search) }.keyboardShortcut("f").disabled(!store.characterCommandsAvailable)
