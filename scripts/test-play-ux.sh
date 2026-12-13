@@ -46,7 +46,7 @@ print('Verified live character, compendium and activity hashes unchanged.')
 PY
 }
 trap verify_live EXIT
-xcrun swiftc -swift-version 5 -module-cache-path build/module-cache -target arm64-apple-macosx14.0 "$PREVIEW_ROOT"/Sources/*.swift "$PREVIEW_ROOT/PlayUXTests.swift" -o "$PREVIEW_ROOT/PlayUX.app/Contents/MacOS/check" -framework SwiftUI -framework AppKit -framework UniformTypeIdentifiers
+xcrun swiftc -swift-version 5 -module-cache-path build/module-cache -target arm64-apple-macosx14.0 "$PREVIEW_ROOT"/Sources/*.swift "$PREVIEW_ROOT/PlayUXTests.swift" -o "$PREVIEW_ROOT/PlayUX.app/Contents/MacOS/check" -framework SwiftUI -framework AppKit -framework UniformTypeIdentifiers -framework PDFKit
 codesign --force --deep --sign - "$PREVIEW_ROOT/PlayUX.app"
 "$PREVIEW_ROOT/PlayUX.app/Contents/MacOS/check" "$PREVIEW_ROOT"
 echo "Visual checks: $PREVIEW_ROOT"

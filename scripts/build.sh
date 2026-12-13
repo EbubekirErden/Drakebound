@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 APP="build/products.noindex/Drakebound.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" build/module-cache
-xcrun swiftc -swift-version 5 -O -module-cache-path build/module-cache -target arm64-apple-macosx14.0 Sources/*.swift -o "$APP/Contents/MacOS/Drakebound" -framework SwiftUI -framework AppKit -framework UniformTypeIdentifiers
+xcrun swiftc -swift-version 5 -O -module-cache-path build/module-cache -target arm64-apple-macosx14.0 Sources/*.swift -o "$APP/Contents/MacOS/Drakebound" -framework SwiftUI -framework AppKit -framework UniformTypeIdentifiers -framework PDFKit
 xcrun swift -module-cache-path build/module-cache scripts/icon.swift build/AppIcon.iconset
 xcrun swift -module-cache-path build/module-cache scripts/icon.swift build/SidebarMark.iconset --sidebar-mark
 cp build/SidebarMark.iconset/icon_128x128@2x.png "$APP/Contents/Resources/DrakeboundSidebarMark.png"
@@ -37,5 +37,12 @@ codesign --force --deep --sign - "$APP"
 DRAKEBOUND_REGISTRAR="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 if [ -x "$DRAKEBOUND_REGISTRAR" ]; then
     "$DRAKEBOUND_REGISTRAR" -u "$PWD/$APP" >/dev/null 2>&1 || true
+fi
+if [ -d "/Applications/Drakebound.app" ]; then
+    rm -rf "/Applications/Drakebound.app"
+    ditto "$APP" "/Applications/Drakebound.app"
+    if [ -x "$DRAKEBOUND_REGISTRAR" ]; then
+        "$DRAKEBOUND_REGISTRAR" -f "/Applications/Drakebound.app" >/dev/null 2>&1 || true
+    fi
 fi
 echo "Built: $APP"
